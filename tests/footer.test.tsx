@@ -1,5 +1,5 @@
 import { test, expect, mock } from 'claude-code/testing'
-import { addSample, pace, paceText, ruNum, tips } from '../hooks/register'
+import { addSample, barSvg, BEAT, headline, pace, paceText, paint, ruNum, scenes, spentScene, SWEEP, tips, wordsSvg } from '../hooks/register'
 
 const NOW = Date.parse('2026-11-08T00:00:00Z')
 const SNAP = {
@@ -42,8 +42,6 @@ for (const surface of ['desktop', 'terminal'] as const) {
     // 14% used: the number shows what is left
     expect(button?.text).toContain('86%')
     expect(button?.text).toContain('3:55')
-    // no words: the slot is narrow
-    expect(button?.text).not.toMatch(/[а-я]/i)
     // the desktop drops pictures there and moves loose text behind the button
     expect(await ui.find({ type: 'Svg' } as any)).toBeUndefined()
     await ui.unmount()
@@ -56,11 +54,12 @@ for (const surface of ['desktop', 'terminal'] as const) {
     expect(await band.find({ key: 'footer-ag-card' })).toBeUndefined()
 
     await footer.press({ key: 'footer-ag-info' } as any)
-    // no clock moved: nothing waits for an animation
-    const card = await band.find({ key: 'footer-ag-card' })
-    for (const words of ['5 часов', 'Неделя', '86%', '93%', '82%', 'сброс через 3 ч 55 мин', 'занято 184 тыс. из 1 млн токенов', 'Чат длинный']) {
-      expect(card?.text).toContain(words)
+    // no clock moved: nothing waits for a frame. The figures are in the pictures on the desktop, in text elsewhere
+    const card = JSON.stringify(await band.find({ key: 'footer-ag-card' }))
+    for (const words of ['Всё спокойно', '5 часов', 'Неделя', '86%', '93%', '82%', 'сброс через 3 ч 55 мин', 'занято 184 тыс. из 1 млн', 'Чат длинный']) {
+      expect(card).toContain(words)
     }
+    expect(card.includes('<svg')).toBe(surface === 'desktop')
 
     await band.press({ key: 'footer-ag-close' } as any)
     expect(await band.find({ key: 'footer-ag-card' })).toBeUndefined()
@@ -75,18 +74,59 @@ for (const surface of ['desktop', 'terminal'] as const) {
   })
 }
 
-test('the footer stays still: nothing redraws it within a minute', async ($, on) => {
+test('a footer redraw keeps the button and its words', async ($, on) => {
   const clock = seed(on)
-  let draws = 0
-  on('ui.render', { component: 'SessionMode' }, (_: any, e: any, next: any) => {
-    draws++
-    return next(e)
-  })
   const ui = await $.ui.mount({ ...FOOTER, surface: 'desktop' })
-  const first = draws
-  await clock.advance(30_000)
-  expect(draws).toBe(first)
+  for (let i = 0; i < 5; i++) {
+    await clock.advance(700)
+    expect(await ui.find({ key: 'footer-ag-info' })).toBeDefined()
+  }
   await ui.unmount()
+})
+
+test('the footer says what matters now', () => {
+  const words = (s: any, five: any = null) => scenes(s, 'five', NOW, five, null).map(x => (x.strongFirst ? [x.strong, x.weak] : [x.weak, x.strong]).filter(Boolean).join(' '))
+  expect(words(SNAP)).toEqual(['86% 3:55', '86% 3:55', 'неделя 93%', '86% 3:55', '86% 3:55', 'чат 82%'])
+  const fast = pace({ used: 90, resetsAt: at(3) }, 'five', NOW)
+  expect(words({ ...SNAP, five: { used: 90, resetsAt: at(3) } }, fast)).toEqual(['10% 3:00', 'хватит на 13 мин', 'хватит на 13 мин'])
+  expect(words({ ...SNAP, five: { used: 100, resetsAt: at(1) } })).toEqual(['лимит всё ещё 1:00'])
+  expect(words({ ...SNAP, percent: 84 })[1]).toBe('сожми чат 16%')
+  expect(words({ ...SNAP, five: null })).toEqual(['—'])
+})
+
+test('the cost of the last answer shows for a moment', () => {
+  const t = { busy: false, used: 10, at: NOW }
+  expect(spentScene(t, SNAP, NOW + 1000)?.strong).toBe('4%')
+  expect(spentScene(t, SNAP, NOW + 60_000)).toBe(null)
+  expect(spentScene({ ...t, busy: true }, SNAP, NOW)).toBe(null)
+  expect(spentScene({ ...t, used: 14 }, SNAP, NOW)).toBe(null)
+  expect(spentScene({ ...t, used: 80 }, SNAP, NOW)).toBe(null) // the window started over in between
+})
+
+test('the letters: same words at every moment, still at both ends of the run', () => {
+  const [scene] = scenes(SNAP, 'five', NOW, null, null)
+  const at0 = paint(scene!, 0, false), mid = paint(scene!, 0.5, false), end = paint(scene!, 1, false)
+  expect(mid.map(c => c.ch).join('')).toBe(end.map(c => c.ch).join(''))
+  expect(mid).not.toEqual(end)
+  // new words are faint until the light has reached them
+  expect(paint(scene!, 0, true)[0]!.color).not.toBe(at0[0]!.color)
+  expect(SWEEP).toBeLessThan(BEAT)
+})
+
+test('the headline names the trouble and lights its column', () => {
+  const calm = headline(SNAP, NOW, null, null)
+  expect(calm).toEqual({ text: 'Всё спокойно, лимита хватает', tone: 'success', focus: 'chat' })
+  const bad = pace({ used: 90, resetsAt: at(3) }, 'five', NOW)
+  expect(headline(SNAP, NOW, bad, null)).toEqual({ text: 'Притормози: лимита хватит на 13 мин', tone: 'error', focus: 'five' })
+  expect(headline({ ...SNAP, percent: 84 }, NOW, null, null).focus).toBe('chat')
+  expect(headline({ ...SNAP, five: null, week: null }, NOW, null, null).focus).toBe(null)
+})
+
+test('the pictures: well-formed text, an empty bar has no fill, no outside links', () => {
+  expect(wordsSvg('a < b & c', 'error', 20, 100)).toContain('a &lt; b &amp; c')
+  expect(barSvg(0)).not.toContain('class="f"')
+  expect(barSvg(50)).toContain('width="120"')
+  for (const svg of [wordsSvg('x', 'success', 20, 100), barSvg(50)]) expect(svg.replace('http://www.w3.org/2000/svg', '')).not.toMatch(/https?:|data:|@import/)
 })
 
 test('the card yields the band to a survey', async ($, on) => {
@@ -144,7 +184,7 @@ test('tips: at most two, the costliest first; none needed says so', () => {
   expect(tips(calm, none, null, null)).toEqual([])
   const all = tips(SNAP, { plugins: 60000, helpers: 0.5, reread: 0 }, bad, null)
   expect(all).toHaveLength(2)
-  expect(all[0]).toContain('кончится раньше сброса')
+  expect(all[0]).toContain('Снизь усилие')
   expect(all[1]).toContain('Чат длинный')
   expect(tips(calm, { ...none, plugins: 60000 }, good, null)[0]).toContain('Плагины и навыки берут 60 тыс.')
 })

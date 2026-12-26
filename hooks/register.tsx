@@ -1,10 +1,14 @@
 import { atom, read, update } from 'claude-code'
 import type { Register } from 'claude-code'
-import type { Extras, Limit, Sample, Snap, View } from '../types'
+import type { Extras, Limit, Sample, Snap, Turn, View } from '../types'
 
 const snap = atom({ plugin: 'footer-ag', key: 'snap' } as const, { tokens: 0, window: 0, percent: 0, five: null, week: null } as Snap)
 const view = atom({ plugin: 'footer-ag', key: 'view' } as const, 'five' as View)
 const minute = atom({ plugin: 'footer-ag', key: 'minute' } as const, 0)
+// asks for the footer's next frame
+const tick = atom({ plugin: 'footer-ag', key: 'tick' } as const, 0)
+// the turn that runs now or ran last: the light never rests during it, and its cost shows for a moment after it
+const turn = atom({ plugin: 'footer-ag', key: 'turn' } as const, { busy: false, used: null, at: 0 } as Turn)
 // the details card above the prompt: opened and closed by the footer's button
 const open = atom({ plugin: 'footer-ag', key: 'open' } as const, false)
 
@@ -13,22 +17,101 @@ const extras = atom({ plugin: 'footer-ag', key: 'extras' } as const, { plugins: 
 // limit readings of the last hour, from every chat: how fast the limit is going right now
 const samples = atom({ plugin: 'footer-ag', key: 'samples' } as const, [] as Sample[])
 
-// The card opens at once and the figures that take a moment to count follow it. Nothing here runs on a fast timer:
-// every redraw makes the desktop build the footer's button anew, which flickers under the pointer and loses clicks.
+// The card opens at once and the figures that take a moment to count follow it.
 async function setOpen($: any, to: boolean) {
   await update($, open, () => to)
   if (to) await loadExtras($)
 }
 
-// Theme colours by what is left, so they read on the light and the dark theme alike.
-export function levelColor(left: number): 'success' | 'warning' | 'error' {
+// ---- colours and light ----
+
+export type Tone = 'success' | 'warning' | 'error'
+export function levelColor(left: number): Tone {
   return left >= 0.4 ? 'success' : left >= 0.15 ? 'warning' : 'error'
 }
+// Each tone runs between two hues. All are mid-light, so they read on the light and the dark theme alike.
+const HUES: Record<Tone, [number[], number[]]> = {
+  success: [[22, 163, 74], [14, 165, 199]],
+  warning: [[217, 138, 6], [232, 89, 12]],
+  error: [[229, 72, 77], [214, 64, 159]],
+}
+const QUIET = [135, 137, 146]
+const WHITE = [255, 255, 255]
+export function mix(a: number[], b: number[], t: number): number[] {
+  return a.map((v, i) => v + (b[i]! - v) * t)
+}
+export function hex(c: number[]): string {
+  return '#' + c.map(v => Math.round(Math.max(0, Math.min(255, v))).toString(16).padStart(2, '0')).join('')
+}
 
-// the card's bars: brighter than text needs to be, the same on both themes, on a half-clear grey track
-const FILL = { success: '#22c55e', warning: '#f59e0b', error: '#ef4444' }
-const TRACK = '#80808040'
-const CLEAR = '#80808000'
+// ---- the footer's words ----
+
+// The footer lives in beats: at the start of each a soft light runs over the words, then they rest, and nothing is
+// redrawn until the next beat. While Claude works the light runs without a rest.
+export const BEAT = 5000
+export const SWEEP = 1700
+const FRAME = 100
+
+// `strong` is what the eye should catch, `weak` stays grey until the light passes over it
+export type Scene = { strong: string; weak: string; tone: Tone; strongFirst: boolean }
+export function scenes(s: Snap, view: View, now: number, five: Pace | null, week: Pace | null): Scene[] {
+  const main = view === 'week' ? s.week : s.five
+  const other = view === 'week' ? s.five : s.week
+  if (!main) return [{ strong: '—', weak: '', tone: 'success', strongFirst: true }]
+  const pct = (l: Limit) => `${Math.round(left(l.used) * 100)}%`
+  const until = shortLeft(main.resetsAt, now)
+  const own: Scene = { strong: pct(main), weak: until, tone: levelColor(left(main.used)), strongFirst: true }
+  // something is wrong: it takes most of the time
+  if (main.used >= 100) return [{ strong: 'лимит всё', weak: until && `ещё ${until}`, tone: 'error', strongFirst: true }]
+  const pc = view === 'week' ? week : five
+  if (pc && !pc.ok) return [own, ...Array(2).fill({ strong: spell(pc.lastsMs), weak: 'хватит на', tone: 'error', strongFirst: false })]
+  if (s.percent >= 80) return [own, ...Array(2).fill({ strong: 'сожми чат', weak: `${Math.round(100 - s.percent)}%`, tone: 'warning', strongFirst: true })]
+  // all is well: mostly the limit, now and then the other two
+  const out = [own, own]
+  if (other) out.push({ strong: pct(other), weak: view === 'week' ? '5 часов' : 'неделя', tone: levelColor(left(other.used)), strongFirst: false }, own, own)
+  if (s.window > 0) out.push({ strong: `${Math.round(100 - s.percent)}%`, weak: 'чат', tone: levelColor(1 - s.percent / 100), strongFirst: false })
+  return out
+}
+
+// what the last turn cost, for two beats after it
+export function spentScene(t: Turn, s: Snap, now: number): Scene | null {
+  if (t.busy || t.used === null || !s.five || now - t.at > 2 * BEAT) return null
+  const cost = Math.round(s.five.used - t.used)
+  return cost >= 1 ? { strong: `${cost}%`, weak: 'ответ съел', tone: cost >= 10 ? 'error' : cost >= 4 ? 'warning' : 'success', strongFirst: false } : null
+}
+
+// The letters with their colours. `p` is how far the light has run, 0 to 1. When the words have just changed, the
+// ones it has not reached yet stay faint, so the new words come out from under it.
+export function paint(scene: Scene, p: number, isNew: boolean): { ch: string; color: string; bold: boolean }[] {
+  const parts = scene.strongFirst ? [[scene.strong, true], [scene.weak, false]] : [[scene.weak, false], [scene.strong, true]]
+  const chars = (parts.filter(x => x[0]) as [string, boolean][]).flatMap(([text, bold], i) =>
+    [...(i ? '\u00a0\u00a0' : '') + text.replace(/ /g, '\u00a0')].map((ch, at, all) => ({ ch, bold, along: at / Math.max(1, all.length - 1) })))
+  const [a, b] = HUES[scene.tone]
+  const head = -3 + p * (chars.length + 6)
+  return chars.map(({ ch, bold, along }, i) => {
+    const hue = mix(a, b, along * 0.6)
+    const light = Math.exp(-(((i - head) / 1.9) ** 2))
+    const rest = bold ? hue : QUIET
+    const lit = mix(rest, mix(b, WHITE, 0.3), light * 0.85)
+    const shown = isNew ? 1 / (1 + Math.exp((i - head) * 2)) : 1
+    return { ch, bold, color: hex(mix(mix(QUIET, rest, 0.15), lit, Math.max(shown, light))) }
+  })
+}
+
+function startFrames($: any) {
+  let beat = -1
+  let resting = false
+  $.clock.every(FRAME, async () => {
+    const now = await $.clock.now()
+    const inSweep = now % BEAT <= SWEEP
+    const n = Math.floor(now / BEAT)
+    // one more frame after the light has passed, so the words settle on their own colours
+    if (!inSweep && resting && n === beat && !(await read($, turn)).busy) return
+    beat = n
+    resting = !inSweep
+    await update($, tick, (x: number) => (x + 1) % 1e6)
+  })
+}
 
 export function fmt(n: number): string {
   return n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${Math.round(n / 1e3)}k` : `${n}`
@@ -102,6 +185,7 @@ export const register: Register = on => {
     await $.command.register({ name: 'limit', description: 'Лимиты: /limit 5ч или /limit неделя — что показывает полоска (без аргумента — переключить)' })
     await update($, samples, () => (Array.isArray(past) ? past : []))
     $.clock.every(60_000, () => update($, minute, n => n + 1))
+    startFrames($)
     return result
   })
 
@@ -117,24 +201,46 @@ export const register: Register = on => {
     return next(e)
   })
 
-  // The footer slot is one narrow row, and the desktop keeps only text and buttons there, buttons first. So the whole
-  // reading is one button: percent left and time to the reset. A press opens the card, another closes it.
+  on('turn.start', async ($, e, next) => {
+    if (e.agentId) return next(e) // a helper's run, not this chat's own
+    const s = await read($, snap)
+    const now = await $.clock.now()
+    await update($, turn, () => ({ busy: true, used: s.five?.used ?? null, at: now }))
+    return next(e)
+  })
+  on('turn.complete', async ($, e, next) => {
+    if (e.agentId) return next(e)
+    const now = await $.clock.now()
+    await update($, turn, t => ({ ...t, busy: false, at: now }))
+    return next(e)
+  })
+
+  // The footer slot is one narrow row, and the desktop keeps only text and buttons there, buttons first and without
+  // pictures. So the whole reading is one button of coloured letters. A press opens the card, another closes it.
   on('ui.render', { component: 'SessionMode' }, async ($, e, next) => {
     const modes = await next(e)
     const s = await read($, snap)
-    const lim = (await read($, view)) === 'week' ? s.week : s.five
+    const v = await read($, view)
+    const t = await read($, turn)
     const isOpen = await read($, open)
-    await read($, minute) // the time left moves on once a minute
+    const list = await read($, samples)
+    await read($, tick)
+    const now = await $.clock.now()
     const { Box, Text, Button } = $.ui.resolve(e)
-    const r = left(lim?.used ?? 0)
-    const face = lim ? shortLeft(lim.resetsAt, await $.clock.now()) : ''
-    const pct = lim ? `${Math.round(r * 100)}%` : '—'
-    const label = `${isOpen ? 'Скрыть' : 'Показать'} лимиты: ${lim ? `осталось ${pct}` : 'данных пока нет'}`
+    const all = scenes(s, v, now, pace(s.five, 'five', now, list), pace(s.week, 'week', now))
+    const beat = Math.floor(now / BEAT)
+    const spent = spentScene(t, s, now)
+    const scene = spent ?? all[beat % all.length]!
+    const isNew = !spent && scene !== all[(beat - 1) % all.length] && now % BEAT <= SWEEP
+    const p = t.busy && !isNew ? (now % SWEEP) / SWEEP : Math.min(1, (now % BEAT) / SWEEP)
+    const known = (v === 'week' ? s.week : s.five) !== null
+    const label = `${isOpen ? 'Скрыть' : 'Показать'} лимиты: ${[scene.weak, scene.strong].filter(Boolean).join(' ')}`
     return (
       <Box flexDirection="row" flexGrow={1} justifyContent="space-between" gap={2}>
         <Button key="footer-ag-info" plain label={label} onPress={() => setOpen($, !isOpen)}>
-          <Text key="pct" weight="semibold" tabular color={lim ? levelColor(r) : undefined} dimColor={!lim}>{pct}</Text>
-          {face ? <Text key="face" tabular>{`\u00a0\u00a0${face}`}</Text> : null}
+          {known
+            ? paint(scene, p, isNew).map((c, i) => <Text key={String(i)} color={c.color} weight={c.bold ? 'semibold' : undefined} tabular>{c.ch}</Text>)
+            : <Text key="none" dimColor>—</Text>}
           <Text key="arrow" dimColor>{`\u00a0\u00a0${isOpen ? '▾' : '▴'}`}</Text>
         </Button>
         {modes}
@@ -244,8 +350,8 @@ async function loadExtras($: any) {
 // At most two, the costliest problem first; nothing to fix, one line that says so.
 export function tips(s: Snap, x: Extras, five: Pace | null, week: Pace | null): string[] {
   const out: string[] = []
-  if (five && !five.ok) out.push('Лимит на 5 часов кончится раньше сброса. Снизь усилие или возьми модель полегче.')
-  else if (week && !week.ok) out.push('Недельный лимит кончится раньше сброса. Сильную модель оставь для сложных задач.')
+  if (five && !five.ok) out.push('Снизь усилие или возьми модель полегче: так лимит дотянет до сброса.')
+  else if (week && !week.ok) out.push('Сильную модель оставь для сложных задач: так неделя дотянет до сброса.')
   if (s.percent >= 80) out.push('Чат почти заполнен. Сожми его командой /compact или начни новый.')
   else if (x.reread >= 100_000) out.push('После перерыва следующий ответ обойдётся дороже. Новую задачу лучше начать в новом чате.')
   else if (s.tokens >= 150_000) out.push('Чат длинный, каждый шаг стоит дороже. Новую задачу начни в новом чате.')
@@ -255,8 +361,54 @@ export function tips(s: Snap, x: Extras, five: Pace | null, week: Pace | null): 
   return out.slice(0, 2)
 }
 
-// The details card above the prompt: three columns (5 hours, week, this chat), each a big number, a bar and two short
-// lines, then up to two tips. In a narrow window the columns stack.
+// ---- the card ----
+
+// One line for the whole picture, and which column it is about.
+export type Head = { text: string; tone: Tone; focus: 'five' | 'week' | 'chat' | null }
+export function headline(s: Snap, now: number, five: Pace | null, week: Pace | null): Head {
+  if (!s.five && !s.week) return { text: 'Жду первые данные', tone: 'success', focus: null }
+  if (s.five && s.five.used >= 100) return { text: `Лимит кончился, вернётся через ${longLeft(s.five.resetsAt, now)}`, tone: 'error', focus: 'five' }
+  if (s.week && s.week.used >= 100) return { text: `Неделя кончилась, вернётся через ${longLeft(s.week.resetsAt, now)}`, tone: 'error', focus: 'week' }
+  if (five && !five.ok) return { text: `Притормози: лимита хватит на ${spell(five.lastsMs)}`, tone: 'error', focus: 'five' }
+  if (week && !week.ok) return { text: `Береги неделю: хватит на ${spell(week.lastsMs)}`, tone: 'warning', focus: 'week' }
+  if (s.percent >= 80) return { text: 'Чат почти полный, пора его сжать', tone: 'warning', focus: 'chat' }
+  // all is well: the light goes to what is closest to its end
+  const rest: [Head['focus'], number][] = [['five', s.five ? 100 - s.five.used : 101], ['week', s.week ? 100 - s.week.used : 101], ['chat', s.window > 0 ? 100 - s.percent : 101]]
+  const [focus, least] = rest.reduce((a, b) => (b[1] < a[1] ? b : a))
+  return { text: 'Всё спокойно, лимита хватает', tone: levelColor(least / 100) === 'error' ? 'warning' : 'success', focus }
+}
+
+// The card's pictures move by themselves, inside the picture: the plugin draws each once and the app plays it at the
+// screen's own rate. Under Reduce Motion they stand still.
+const STILL = '@media (prefers-reduced-motion:reduce){*{animation:none!important}}'
+const xml = (t: string) => t.replace(/&/g, '&amp;').replace(/</g, '&lt;')
+export function wordsSvg(text: string, tone: Tone, size: number, width: number, delay = 0): string {
+  const [a, b] = HUES[tone].map(hex)
+  const h = Math.round(size * 1.35)
+  const span = Math.max(60, Math.round(text.length * size * 0.3))
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${h}" viewBox="0 0 ${width} ${h}"><style>` +
+    `@keyframes in{from{opacity:0}}text{animation:in .5s ${delay}s cubic-bezier(.2,.7,.2,1) backwards}` +
+    `${STILL}</style>` +
+    `<defs><linearGradient id="g" gradientUnits="userSpaceOnUse" x1="0" x2="${span}" y1="0" y2="0" spreadMethod="reflect">` +
+    `<stop offset="0" stop-color="${a}"/><stop offset="1" stop-color="${b}"/>` +
+    `<animateTransform attributeName="gradientTransform" type="translate" from="0 0" to="${span * 2} 0" dur="5s" repeatCount="indefinite"/></linearGradient></defs>` +
+    `<text x="0" y="${Math.round(size * 0.98)}" font-size="${size}" font-weight="650" fill="url(#g)">${xml(text)}</text></svg>`
+}
+export function barSvg(rest: number, delay = 0): string {
+  const [a, b] = HUES[levelColor(rest / 100)].map(hex)
+  const w = rest <= 0 ? 0 : Math.max(8, Math.round(rest * 2.4))
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 8"><style>` +
+    `@keyframes grow{from{transform:translateX(-${w}px)}}.f{animation:grow 1s ${delay}s cubic-bezier(.2,.7,.2,1) backwards}` +
+    `@keyframes glint{0%{transform:translateX(-70px)}55%,100%{transform:translateX(${w}px)}}.s{animation:glint 4s ${delay + 1}s ease-in-out infinite backwards}${STILL}</style>` +
+    `<defs><linearGradient id="g"><stop offset="0" stop-color="${a}"/><stop offset="1" stop-color="${b}"/></linearGradient>` +
+    `<linearGradient id="s"><stop offset="0" stop-color="#fff" stop-opacity="0"/><stop offset=".5" stop-color="#fff" stop-opacity=".65"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></linearGradient>` +
+    `<clipPath id="t"><rect width="240" height="8" rx="4"/></clipPath><clipPath id="c"><rect width="${w}" height="8" rx="4"/></clipPath></defs>` +
+    `<rect width="240" height="8" rx="4" fill="#808080" fill-opacity=".25"/>` +
+    (w ? `<g clip-path="url(#t)"><g class="f"><g clip-path="url(#c)"><rect width="${w}" height="8" fill="url(#g)"/><rect class="s" width="70" height="8" fill="url(#s)"/></g></g></g>` : '') + `</svg>`
+}
+
+// The details card above the prompt: a headline, three columns (5 hours, week, this chat) with the one that matters
+// now lit up, then up to two tips. In a narrow window the columns stack.
 async function drawCard($: any, e: any) {
   if (!(await read($, open))) return null
   const s = await read($, snap)
@@ -264,61 +416,65 @@ async function drawCard($: any, e: any) {
   const list = await read($, samples)
   await read($, minute)
   const now = await $.clock.now()
-  const { Box, Text, Button } = $.ui.resolve(e)
-  const terminal = e.surface === 'terminal'
+  const { Box, Text, Button, Svg: Picture } = $.ui.resolve(e) as any
+  const Svg = e.surface === 'terminal' ? undefined : Picture // the terminal draws no pictures
   const narrow = (e.props?.bodyColumns ?? 100) < 60
+  const five = pace(s.five, 'five', now, list)
+  const week = pace(s.week, 'week', now)
+  const head = headline(s, now, five, week)
 
-  // a rounded track with a rounded fill: the desktop rounds a Box only together with its border
-  const bar = (rest: number) => {
-    const color = FILL[levelColor(rest / 100)]
-    return terminal ? (
-      <Box key="bar" width="100%" height={1} backgroundColor="userMessageBackground">
-        <Box width={`${rest}%`} height={1} backgroundColor={color} />
-      </Box>
+  const words = (key: string, text: string, tone: Tone, size: number, width: number, delay: number) =>
+    Svg ? <Svg key={key} alt={text} source={wordsSvg(text, tone, size, width, delay)} /> : <Text key={key} bold color={tone}>{text}</Text>
+  const bar = (rest: number, delay: number) =>
+    Svg ? (
+      <Svg key="bar" alt="" source={barSvg(rest, delay)} />
     ) : (
-      <Box key="bar" width="100%" height={0.4} padding={0} borderStyle="round" borderColor={CLEAR} backgroundColor={TRACK} overflow="hidden">
-        {rest > 0 ? <Box width={`${Math.max(3, rest)}%`} height="100%" padding={0} borderStyle="round" borderColor={color} backgroundColor={color} /> : null}
+      <Box key="bar" width="100%" height={1} backgroundColor="userMessageBackground">
+        <Box width={`${rest}%`} height={1} backgroundColor={hex(HUES[levelColor(rest / 100)][0])} />
+      </Box>
+    )
+  const note = (key: string, text: string, color?: string) =>
+    color ? <Text key={key} size="footnote" color={color}>{text}</Text> : <Text key={key} size="footnote" dimColor>{text}</Text>
+  const block = (key: string, order: number, name: string, rest: number | null, word: string, lines: any[]) => {
+    const lit = head.focus === key
+    const colour = hex(HUES[rest === null ? 'success' : levelColor(rest / 100)][0])
+    return (
+      <Box key={key} flexDirection="column" width={narrow ? '100%' : '33%'} flexShrink={1} gap={Svg ? 0.35 : 0} paddingX={1.2} paddingY={Svg ? 0.8 : 0}
+        borderStyle="round" borderColor={Svg ? colour + (lit ? '99' : '00') : lit ? colour : 'promptBorder'} backgroundColor={Svg ? colour + (lit ? '1f' : '00') : undefined}>
+        <Text key="name" weight={lit ? 'semibold' : undefined} dimColor={!lit}>{name}</Text>
+        <Box key="value" flexDirection="row" alignItems="flex-end" gap={1}>
+          {rest === null ? <Text key="n" size="title">—</Text> : words('n', `${rest}%`, levelColor(rest / 100), 28, String(rest).length * 16 + 26, order * 0.12)}
+          <Text key="w" dimColor>{word}</Text>
+        </Box>
+        {bar(rest ?? 0, order * 0.12)}
+        <Box key="notes" flexDirection="column">{lines}</Box>
       </Box>
     )
   }
-  const note = (key: string, text: string, color?: string) =>
-    color ? <Text key={key} size="footnote" color={color}>{text}</Text> : <Text key={key} size="footnote" dimColor>{text}</Text>
-  const block = (key: string, name: string, rest: number | null, word: string, lines: any[]) => (
-    <Box key={key} flexDirection="column" width={narrow ? '100%' : '33%'} flexShrink={1} gap={terminal ? 0 : 0.6}>
-      <Text key="name" weight="semibold">{name}</Text>
-      <Box key="value" flexDirection="row" alignItems="flex-end" gap={1}>
-        <Text key="n" size="title" weight="semibold" tabular color={rest === null ? undefined : levelColor(rest / 100)}>{rest === null ? '—' : `${rest}%`}</Text>
-        <Text key="w" dimColor>{word}</Text>
-      </Box>
-      {bar(rest ?? 0)}
-      <Box key="notes" flexDirection="column">{lines}</Box>
-    </Box>
-  )
-  const limit = (kind: View, name: string, lim: Limit | null, pc: Pace | null) => {
-    if (!lim) return block(kind, name, null, '', [note('n', 'появится после первого ответа')])
+  const limit = (kind: View, order: number, name: string, lim: Limit | null, pc: Pace | null) => {
+    if (!lim) return block(kind, order, name, null, '', [note('n', 'появится после первого ответа')])
     const until = longLeft(lim.resetsAt, now)
     const bad = lim.used >= 100 || (pc !== null && !pc.ok)
-    return block(kind, name, Math.max(0, 100 - Math.round(lim.used)), 'осталось', [
+    return block(kind, order, name, Math.max(0, 100 - Math.round(lim.used)), 'осталось', [
       until ? note('r', `сброс через ${until}, ${resetText(lim.resetsAt, kind === 'week')}`) : null,
       note('p', paceText(pc, kind, lim.used), bad ? 'error' : undefined),
     ])
   }
 
-  const five = pace(s.five, 'five', now, list)
-  const week = pace(s.week, 'week', now)
   return (
     <Box key="footer-ag-card" flexDirection="column" gap={1} width="100%">
-      <Box key="columns" flexDirection={narrow ? 'column' : 'row'} gap={narrow ? 1 : 3}>
-        {limit('five', '5 часов', s.five, five)}
-        {limit('week', 'Неделя', s.week, week)}
+      <Box key="head" paddingX={1.2}>{words('t', head.text, head.tone, 19, 480, 0)}</Box>
+      <Box key="columns" flexDirection={narrow ? 'column' : 'row'} gap={1}>
+        {limit('five', 0, '5 часов', s.five, five)}
+        {limit('week', 1, 'Неделя', s.week, week)}
         {s.window > 0
-          ? block('chat', 'Этот чат', Math.max(0, 100 - Math.round(s.percent)), 'свободно', [
-              note('t', `занято ${ruNum(s.tokens)} из ${ruNum(s.window)} токенов`),
+          ? block('chat', 2, 'Этот чат', Math.max(0, 100 - Math.round(s.percent)), 'свободно', [
+              note('t', `занято ${ruNum(s.tokens)} из ${ruNum(s.window)}`),
               x.plugins > 0 ? note('p', `плагины и навыки: ${ruNum(x.plugins)}`) : null,
             ])
           : null}
       </Box>
-      <Box key="foot" flexDirection="row" justifyContent="space-between" alignItems="flex-end" gap={2}>
+      <Box key="foot" flexDirection="row" justifyContent="space-between" alignItems="flex-end" gap={2} paddingX={1.2}>
         <Box key="tips" flexDirection="column" flexShrink={1}>
           {tips(s, x, five, week).map((t, i) => <Text key={String(i)}>{t}</Text>)}
         </Box>
