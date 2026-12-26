@@ -1,5 +1,5 @@
 import { test, expect, mock } from 'claude-code/testing'
-import { addCost, addSample, barSvg, BEAT, chart, chartSvg, costOf, forecast, glow, headline, nameOf, pace, paceText, paint, ruNum, scenes, spentScene, squeezed, SWEEP, tips, wordsSvg } from '../hooks/register'
+import { addCost, addSample, barSvg, BEAT, chart, chartSvg, costOf, forecast, glow, headline, nameOf, pace, paceText, PAGE_MS, paint, ruNum, scenes, spentScene, squeezed, SWEEP, tips, wordsSvg } from '../hooks/register'
 
 const NOW = Date.parse('2026-11-08T00:00:00Z')
 const SNAP = {
@@ -56,7 +56,7 @@ for (const surface of ['desktop', 'terminal'] as const) {
     await footer.press({ key: 'footer-ag-info' } as any)
     // no clock moved: nothing waits for a frame. The figures are in the pictures on the desktop, in text elsewhere
     const card = JSON.stringify(await band.find({ key: 'footer-ag-card' }))
-    for (const words of ['Всё спокойно', '5 часов', 'Неделя', '86%', '93%', '82%', 'сброс через 3 ч 55 мин', 'занято 184 тыс. из 1 млн', 'Чат длинный']) {
+    for (const words of ['Всё спокойно', '5 часов', 'Неделя', '86%', '93%', '82%', 'сброс через 3 ч 55 мин', 'занято 184 тыс. из 1 млн', 'Советы']) {
       expect(card).toContain(words)
     }
     expect(card.includes('<svg')).toBe(surface === 'desktop')
@@ -250,13 +250,39 @@ test('a turn lands in the list, «Сжать чат» compacts between turns onl
   used = 20
   await $.turn.complete({ answer: '', durationMs: 1, isAborted: false, turnId: 'a', reason: 'answer' } as any)
   await clock.advance(100)
-  const list = JSON.stringify(await band.find({ key: 'eaters' } as any))
+  const list = (await band.press({ key: 'footer-ag-tab-eaters' } as any), JSON.stringify(await band.find({ key: 'page' } as any)))
   expect(list).toContain('Проверь футер')
   expect(list).toContain('6%')
   await band.press({ key: 'footer-ag-squeeze' } as any)
   expect(compacted).toBe(1)
   expect(toasts[1]).toBe('Чат не сжат: проверка')
   expect(squeezed({ tokensBefore: 184000, tokensAfter: 30000 })).toBe('Чат сжат: было 184 тыс., стало 30 тыс.')
+  await footer.unmount()
+  await band.unmount()
+})
+
+test('the lower part turns by itself, a press on a tab stops it', async ($, on) => {
+  const clock = mock.clock(on, { now: NOW })
+  on('ui.render', { component: 'SessionMode' }, ($: any, e: any) => { const { Text } = $.ui.resolve(e); return <Text>mode</Text> })
+  on('session.start', (_: any, e: any) => ({ cwd: e.cwd }))
+  on('session.usage', () => ({ value: { context: { tokens: 184000, window: 1000000, percent: 18 }, rateLimits: [{ kind: 'five_hour', percentUsed: 14, resetsAt: SNAP.five.resetsAt }] } }))
+  on('command.register', () => ({ value: { command: 'limit' } }))
+  on('store.get', () => ({ value: undefined }))
+  on('ui.status', () => ({ value: undefined }))
+  on('ui.close', () => ({ value: undefined }))
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true } as any)
+  const footer = await $.ui.mount({ ...FOOTER, surface: 'desktop' })
+  const band = await $.ui.mount({ ...BAND, surface: 'desktop' } as any)
+  const shown = async () => JSON.stringify(await band.find({ key: 'page' } as any))
+  await footer.press({ key: 'footer-ag-info' } as any)
+  expect(await shown()).toContain('Остаток лимита')
+  await clock.advance(PAGE_MS + 1000)
+  expect(await shown()).toContain('Появится после')
+  await clock.advance(PAGE_MS + 1000)
+  expect(await shown()).toContain('Чат длинный')
+  await band.press({ key: 'footer-ag-tab-chart' } as any)
+  await clock.advance(3 * PAGE_MS)
+  expect(await shown()).toContain('Остаток лимита')
   await footer.unmount()
   await band.unmount()
 })

@@ -1,6 +1,6 @@
 import { atom, read, update } from 'claude-code'
 import type { Register } from 'claude-code'
-import type { Cost, Extras, Limit, Sample, Snap, Turn, View } from '../types'
+import type { Cost, Extras, Limit, Page, Sample, Snap, Turn, View } from '../types'
 
 const snap = atom({ plugin: 'footer-ag', key: 'snap' } as const, { tokens: 0, window: 0, percent: 0, five: null, week: null } as Snap)
 const view = atom({ plugin: 'footer-ag', key: 'view' } as const, 'five' as View)
@@ -12,8 +12,8 @@ const turn = atom({ plugin: 'footer-ag', key: 'turn' } as const, { busy: false, 
 // the details card above the prompt: opened and closed by the footer's button
 const open = atom({ plugin: 'footer-ag', key: 'open' } as const, false)
 
-// when the card was last opened: its chart draws itself in only then, not at every new reading
-const openedAt = atom({ plugin: 'footer-ag', key: 'openedAt' } as const, 0)
+// what the card's lower part shows, since when, and whether it turns by itself (a press on a tab stops it)
+const page = atom({ plugin: 'footer-ag', key: 'page' } as const, { id: 'chart', at: 0, turns: true } as Page)
 // this chat's costliest answers, the costliest first
 const costs = atom({ plugin: 'footer-ag', key: 'costs' } as const, [] as Cost[])
 // the chat is being compacted from the card's button
@@ -27,8 +27,11 @@ const samples = atom({ plugin: 'footer-ag', key: 'samples' } as const, [] as Sam
 // The card opens at once and the figures that take a moment to count follow it.
 async function setOpen($: any, to: boolean) {
   if (to) {
+    // trouble: the advice first, else the chart
+    const s = await read($, snap)
     const now = await $.clock.now()
-    await update($, openedAt, () => now)
+    const calm = headline(s, now, pace(s.five, 'five', now, await read($, samples)), pace(s.week, 'week', now)).tone === 'success'
+    await update($, page, () => ({ id: calm ? 'chart' : 'tips', at: now, turns: true }))
   }
   await update($, open, () => to)
   if (to) await loadExtras($)
@@ -133,6 +136,19 @@ function startFrames($: any) {
   })
 }
 
+// The card's lower part turns to the next page by itself while the card is open.
+export const PAGES = ['chart', 'eaters', 'tips'] as const
+export const PAGE_MS = 8000
+function startPages($: any) {
+  $.clock.every(1000, async () => {
+    if (!(await read($, open))) return
+    const now = await $.clock.now()
+    const cur = await read($, page)
+    if (!cur.turns || now - cur.at < PAGE_MS) return
+    await update($, page, () => ({ id: PAGES[(PAGES.indexOf(cur.id) + 1) % PAGES.length]!, at: now, turns: true }))
+  })
+}
+
 export function fmt(n: number): string {
   return n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${Math.round(n / 1e3)}k` : `${n}`
 }
@@ -207,6 +223,7 @@ export const register: Register = on => {
     await update($, squeezing, () => false)
     $.clock.every(60_000, () => update($, minute, n => n + 1))
     startFrames($)
+    startPages($)
     return result
   })
 
@@ -385,6 +402,7 @@ export function tips(s: Snap, x: Extras, five: Pace | null, week: Pace | null): 
   if (x.helpers >= 0.4) out.push(`Помощники съели ${Math.round(x.helpers * 100)}% расхода этого чата. Зови их только на большие задачи.`)
   if (x.plugins >= 25_000) out.push(`Плагины и навыки берут ${ruNum(x.plugins)} в каждом чате. Отключи ненужные.`)
   if (!out.length && (five || week)) out.push('Расход в норме.')
+  if (week && week.ok && s.week) out.push(`Неделя: ${paceText(week, 'week', s.week.used)}.`)
   return out.slice(0, 2)
 }
 
@@ -438,7 +456,7 @@ export function forecast(lim: Limit, pc: Pace | null, now: number): string {
 }
 // Solid: readings. Dots: before the first of them. Dashes: where it goes at this pace.
 export function chartSvg(points: Point[], to: Point | null, tone: Tone, intro: boolean): string {
-  const W = 420, H = 50
+  const W = 560, H = 50
   const at = (p: Point) => `${(6 + p.x * (W - 12)).toFixed(1)} ${(6 + (1 - p.y) * (H - 12)).toFixed(1)}`
   const [a, b] = HUES[tone].map(hex)
   const first = points[0]!, last = points[points.length - 1]!
@@ -546,9 +564,9 @@ export function barSvg(rest: number, delay = 0): string {
     (w ? `<g clip-path="url(#t)"><g class="f"><g clip-path="url(#c)"><rect width="${w}" height="8" fill="url(#g)"/><rect class="s" width="70" height="8" fill="url(#s)"/></g></g></g>` : '') + `</svg>`
 }
 
-// The details card above the prompt: a headline, three columns (5 hours, week, this chat) with the one that matters
-// now lit up, then the window's chart beside this chat's costliest
-// answers, then up to two tips. In a narrow window the columns stack.
+// The card above the prompt. The app gives it at most 15 lines or half the window and scrolls the rest, so it is a low
+// plate of one height: a headline with the buttons, three columns with the one that matters now lit up, and one lower
+// part where the chart, the costliest answers and the tips take turns.
 async function drawCard($: any, e: any) {
   if (!(await read($, open))) return null
   const s = await read($, snap)
@@ -556,7 +574,7 @@ async function drawCard($: any, e: any) {
   const list = await read($, samples)
   const top = await read($, costs)
   const busy = await read($, squeezing)
-  const since = await read($, openedAt)
+  const cur = await read($, page)
   await read($, minute)
   const now = await $.clock.now()
   const { Box, Text, Button, Svg: Picture } = $.ui.resolve(e) as any
@@ -577,78 +595,89 @@ async function drawCard($: any, e: any) {
       </Box>
     )
   const note = (key: string, text: string, color?: string) =>
-    color ? <Text key={key} size="footnote" color={color}>{text}</Text> : <Text key={key} size="footnote" dimColor>{text}</Text>
-  const block = (key: string, order: number, name: string, rest: number | null, word: string, lines: any[]) => {
+    <Text key={key} size="footnote" wrap="truncate" color={color} dimColor={!color}>{text}</Text>
+  const block = (key: string, order: number, name: string, rest: number | null, line: any) => {
     const lit = head.focus === key
     const colour = hex(HUES[rest === null ? 'success' : levelColor(rest / 100)][0])
     return (
-      <Box key={key} flexDirection="column" width={narrow ? '100%' : '33%'} flexShrink={1} gap={Svg ? 0.35 : 0} paddingX={1.2} paddingY={Svg ? 0.8 : 0}
+      <Box key={key} flexDirection="column" width="33%" flexShrink={1} gap={Svg ? 0.2 : 0} paddingX={1} paddingY={Svg ? 0.4 : 0}
         borderStyle="round" borderColor={Svg ? colour + (lit ? '99' : '00') : lit ? colour : 'promptBorder'} backgroundColor={Svg ? colour + (lit ? '1f' : '00') : undefined}>
-        <Text key="name" weight={lit ? 'semibold' : undefined} dimColor={!lit}>{name}</Text>
-        <Box key="value" flexDirection="row" alignItems="flex-end" gap={1}>
-          {rest === null ? <Text key="n" size="title">—</Text> : words('n', `${rest}%`, levelColor(rest / 100), 28, String(rest).length * 16 + 26, order * 0.12)}
-          <Text key="w" dimColor>{word}</Text>
+        <Box key="value" flexDirection="row" justifyContent="space-between" alignItems="center" gap={1}>
+          <Text key="name" weight={lit ? 'semibold' : undefined} dimColor={!lit} wrap="truncate">{name}</Text>
+          {rest === null ? <Text key="n">—</Text> : words('n', `${rest}%`, levelColor(rest / 100), 20, String(rest).length * 12 + 19, order * 0.12)}
         </Box>
         {bar(rest ?? 0, order * 0.12)}
-        <Box key="notes" flexDirection="column">{lines}</Box>
+        {line}
       </Box>
     )
   }
   const limit = (kind: View, order: number, name: string, lim: Limit | null, pc: Pace | null) => {
-    if (!lim) return block(kind, order, name, null, '', [note('n', 'появится после первого ответа')])
+    if (!lim) return block(kind, order, name, null, note('n', 'после первого ответа'))
     const until = longLeft(lim.resetsAt, now)
-    const bad = lim.used >= 100 || (pc !== null && !pc.ok)
-    return block(kind, order, name, Math.max(0, 100 - Math.round(lim.used)), 'осталось', [
-      until ? note('r', `сброс через ${until}, ${resetText(lim.resetsAt, kind === 'week')}`) : null,
-      note('p', paceText(pc, kind, lim.used), bad ? 'error' : undefined),
-    ])
+    const bad = lim.used < 100 && pc !== null && !pc.ok
+    return block(kind, order, name, Math.max(0, 100 - Math.round(lim.used)),
+      bad ? note('p', narrow ? `ещё ${spell(pc!.lastsMs)}` : paceText(pc, kind, lim.used), 'error') : note('r', until ? (narrow ? until : `сброс через ${until}`) : 'лимит полный'))
   }
 
   const plot = s.five && Svg ? chart(s.five, five, list, now) : null
-  const part = (key: string, width: string, children: any) =>
-    <Box key={key} flexDirection="column" width={narrow ? '100%' : width} flexShrink={1} gap={Svg ? 0.3 : 0} paddingX={1.2}>{children}</Box>
-  const row = (key: string, a: any, b: any) =>
-    <Box key={key} flexDirection="row" justifyContent="space-between" gap={2}>{a}{b}</Box>
-  const history = plot && s.five
-    ? part('history', '62%', [
-        row('h', note('a', 'Как уходит лимит'), note('b', forecast(s.five, five, now), five && !five.ok ? 'error' : undefined)),
-        <Svg key="chart" alt={`Остаток лимита за 5 часов, ${forecast(s.five, five, now)}`} source={chartSvg(plot.points, plot.to, levelColor(left(s.five.used)), now - since < 1500)} />,
-        row('t', note('a', resetText(new Date(Date.parse(s.five.resetsAt!) - SPAN.five).toISOString(), false)), note('b', `сброс ${resetText(s.five.resetsAt, false)}`)),
-      ])
-    : null
-  const eaters = part('eaters', history ? '38%' : '100%', [
-    note('h', 'Дороже всего в этом чате'),
-    <Box key="list" flexDirection="column">
-      {top.length
-        ? top.map((c, i) => row(String(i),
-            <Text key="n" size="footnote" wrap="truncate">{c.name}</Text>,
-            <Box key="p" flexShrink={0}><Text size="footnote" weight="semibold" tabular color={hex(HUES[costTone(c.percent)][0])}>{c.percent >= 1 ? `${c.percent}%` : '<1%'}</Text></Box>))
-        : note('none', 'Появится после следующего ответа.')}
-    </Box>,
-  ])
+  const id = cur.id === 'chart' && !plot ? 'eaters' : cur.id
+  const tab = (to: Page['id'], name: string) => (
+    <Button key={`footer-ag-tab-${to}`} plain label={name} onPress={async () => {
+      const at = await $.clock.now()
+      await update($, page, () => ({ id: to, at, turns: false }))
+    }}>
+      <Text key="t" size="footnote" weight={id === to ? 'semibold' : undefined} color={id === to ? hex(HUES[head.tone][1]) : undefined} dimColor={id !== to}>{name}</Text>
+    </Button>
+  )
+  const body = () => {
+    if (id === 'chart' && plot && s.five) {
+      return (
+        <Box key="chart" flexDirection="row" alignItems="flex-end" gap={1}>
+          <Box key="a" flexShrink={0}>{note('a', resetText(new Date(Date.parse(s.five.resetsAt!) - SPAN.five).toISOString(), false))}</Box>
+          <Box key="p" flexGrow={1} flexShrink={1}>
+            <Svg key="svg" alt={`Остаток лимита за 5 часов, ${forecast(s.five, five, now)}`} source={chartSvg(plot.points, plot.to, levelColor(left(s.five.used)), now - cur.at < 1500)} />
+          </Box>
+          <Box key="b" flexShrink={0}>{note('b', resetText(s.five.resetsAt, false))}</Box>
+        </Box>
+      )
+    }
+    if (id === 'eaters') {
+      return top.length
+        ? top.map((c, i) => (
+            <Box key={String(i)} flexDirection="row" justifyContent="space-between" gap={2}>
+              <Text key="n" size="footnote" wrap="truncate">{c.name}</Text>
+              <Box key="p" flexShrink={0}><Text size="footnote" weight="semibold" tabular color={hex(HUES[costTone(c.percent)][0])}>{c.percent >= 1 ? `${c.percent}%` : '<1%'}</Text></Box>
+            </Box>
+          ))
+        : note('none', 'Появится после следующего ответа.')
+    }
+    return tips(s, x, five, week).slice(0, narrow ? 1 : 2).map((line, i) => <Text key={String(i)} size="footnote" maxLines={narrow ? 2 : 1}>{line}</Text>)
+  }
 
   return (
-    <Box key="footer-ag-card" flexDirection="column" gap={1} width="100%">
-      <Box key="head" paddingX={1.2}>{words('t', head.text, head.tone, 19, 480, 0)}</Box>
-      <Box key="columns" flexDirection={narrow ? 'column' : 'row'} gap={1}>
-        {limit('five', 0, '5 часов', s.five, five)}
-        {limit('week', 1, 'Неделя', s.week, week)}
-        {s.window > 0
-          ? block('chat', 2, 'Этот чат', Math.max(0, 100 - Math.round(s.percent)), 'свободно', [
-              note('t', `занято ${ruNum(s.tokens)} из ${ruNum(s.window)}`),
-              x.plugins > 0 ? note('p', `плагины и навыки: ${ruNum(x.plugins)}`) : null,
-            ])
-          : null}
-      </Box>
-      <Box key="more" flexDirection={narrow ? 'column' : 'row'} gap={1}>{history}{eaters}</Box>
-      <Box key="foot" flexDirection="row" justifyContent="space-between" alignItems="flex-end" gap={2} paddingX={1.2}>
-        <Box key="tips" flexDirection="column" flexShrink={1}>
-          {tips(s, x, five, week).map((t, i) => <Text key={String(i)}>{t}</Text>)}
-        </Box>
+    <Box key="footer-ag-card" flexDirection="column" gap={Svg ? 0.6 : 0} width="100%">
+      <Box key="head" flexDirection="row" justifyContent="space-between" alignItems="center" gap={2} paddingX={1}>
+        <Box key="t" flexShrink={1}>{words('t', head.text, head.tone, 17, Math.ceil(head.text.length * 9.6) + 12, 0)}</Box>
         <Box key="buttons" flexDirection="row" flexShrink={0} gap={1}>
           {isLong(s) || busy ? <Button key="footer-ag-squeeze" label={busy ? 'Сжимаю…' : 'Сжать чат'} variant={s.percent >= 80 ? 'primary' : undefined} onPress={() => squeeze($)} /> : null}
           <Button key="footer-ag-close" label="Скрыть" onPress={() => setOpen($, false)} />
         </Box>
+      </Box>
+      <Box key="columns" flexDirection="row" gap={1}>
+        {limit('five', 0, '5 часов', s.five, five)}
+        {limit('week', 1, 'Неделя', s.week, week)}
+        {s.window > 0 ? block('chat', 2, narrow ? 'Чат' : 'Этот чат', Math.max(0, 100 - Math.round(s.percent)), note('t', narrow ? ruNum(s.tokens) : `занято ${ruNum(s.tokens)} из ${ruNum(s.window)}`)) : null}
+      </Box>
+      <Box key="more" flexDirection="column" gap={Svg ? 0.3 : 0} paddingX={1}>
+        <Box key="tabs" flexDirection="row" justifyContent="space-between" alignItems="center" gap={2}>
+          <Box key="names" flexDirection="row" flexShrink={0} gap={2}>
+            {plot ? tab('chart', 'График') : null}
+            {tab('eaters', 'Что съело больше')}
+            {tab('tips', 'Советы')}
+          </Box>
+          {s.five && !narrow ? note('f', forecast(s.five, five, now), five && !five.ok ? 'error' : undefined) : null}
+        </Box>
+        <Box key="page" flexDirection="column" height={Svg ? 2.6 : undefined}>{body()}</Box>
       </Box>
     </Box>
   )

@@ -10,9 +10,11 @@ export type Sample = { t: number; used: number; resetsAt: string | null }
 export type Turn = { busy: boolean; used: number | null; at: number; usd?: number; name?: string }
 // one answer and the limit's percent that went while it was written
 export type Cost = { name: string; percent: number; usd: number }
+// the page the card's lower part shows, since when, and whether it turns by itself
+export type Page = { id: 'chart' | 'eaters' | 'tips'; at: number; turns: boolean }
 
 declare module 'claude-code' {
   interface PluginState {
-    'footer-ag': { snap: Snap; tick: number; turn: Turn; view: View; minute: number; open: boolean; extras: Extras; samples: Sample[]; openedAt: number; costs: Cost[]; squeezing: boolean }
+    'footer-ag': { snap: Snap; tick: number; turn: Turn; view: View; minute: number; open: boolean; extras: Extras; samples: Sample[]; page: Page; costs: Cost[]; squeezing: boolean }
   }
 }

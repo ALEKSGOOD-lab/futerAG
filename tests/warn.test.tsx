@@ -86,7 +86,7 @@ test('no reading: grey bar and a dash, never a full green bar', async ($, on) =>
   await ui.unmount()
 })
 
-test('a narrow window stacks the card columns', async ($, on) => {
+test('a narrow window keeps the card low: the columns stay side by side', async ($, on) => {
   const { clock } = seed(on)
   on('state.get', (_: any, e: any, next: any) =>
     e.key === 'snap'
@@ -102,7 +102,7 @@ test('a narrow window stacks the card columns', async ($, on) => {
   await footer.press({ key: 'footer-ag-info' } as any)
   await clock.advance(600)
   const columns: any = await band.find({ key: 'columns' } as any)
-  expect(columns?.props?.flexDirection).toBe('column')
+  expect(columns?.props?.flexDirection).toBe('row')
   await footer.unmount()
   await band.unmount()
 })
