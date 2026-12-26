@@ -1,5 +1,5 @@
 import { test, expect, mock } from 'claude-code/testing'
-import { fade, ruNum } from '../hooks/register'
+import { addSample, barSvg, pace, paceText, ruNum, tips } from '../hooks/register'
 
 const NOW = Date.parse('2026-11-08T00:00:00Z')
 const SNAP = {
@@ -62,17 +62,17 @@ for (const surface of ['desktop', 'terminal'] as const) {
     // one frame in: the headings are sliding in, the reset times not yet
     await clock.advance(30)
     let card = await band.find({ key: 'footer-ag-card' })
-    expect(card?.text).toContain('5-часовой лимит')
-    expect(card?.text).not.toContain('сбросится через')
+    expect(card?.text).toContain('5 часов')
+    expect(card?.text).not.toContain('сброс через')
 
     // half a second later: fully open
     await clock.advance(600)
     card = await band.find({ key: 'footer-ag-card' })
-    expect(card?.text).toContain('Недельный лимит')
-    expect(card?.text).toContain('потрачено 14%')
-    expect(card?.text).toContain('сбросится через 3 ч 55 мин')
-    expect(card?.text).toContain('184 тыс. из 1 млн токенов')
-    expect(card?.text.includes('▃')).toBe(false) // no bar: it must not look like the footer
+    expect(card?.text).toContain('Неделя')
+    expect(card?.text).toContain('осталось 86%')
+    expect(card?.text).toContain('сброс через 3 ч 55 мин')
+    expect(card?.text).toContain('занято 184 тыс. из 1 млн токенов')
+    expect(card?.text).toContain('Чат длинный')
 
     await band.press({ key: 'footer-ag-close' } as any)
     expect(String((await footer.find({ key: 'footer-ag-info' }))?.props.label)).toContain('ⓘ')
@@ -112,9 +112,60 @@ test('the card yields the band to a survey', async ($, on) => {
   await footer.unmount()
 })
 
-test('fade runs from the background to the colour', () => {
-  expect(fade('#22e5f0', 0)).toBe('#1e1e1e')
-  expect(fade('#22e5f0', 1)).toBe('#22e5f0')
+const HOUR = 3_600_000
+const at = (h: number) => new Date(NOW + h * HOUR).toISOString()
+
+test('pace: the average since the window began, or the last hour when known', () => {
+  // two hours in, 40% gone: 20% an hour, exactly enough for the three hours left
+  const even = pace({ used: 40, resetsAt: at(3) }, 'five', NOW)!
+  expect(Math.round(even.rate)).toBe(20)
+  expect(even.ok).toBe(true)
+  // the same limit, but 15% went in the last half hour: 30% an hour, two hours left
+  const fast = pace({ used: 40, resetsAt: at(3) }, 'five', NOW, [{ t: NOW - HOUR / 2, used: 25, resetsAt: at(3) }])!
+  expect(fast.ok).toBe(false)
+  expect(paceText(fast, 'five', 40)).toBe('темп 30% в час, кончится через 2 ч 0 мин')
+  // a reading from the window before does not count
+  expect(Math.round(pace({ used: 40, resetsAt: at(3) }, 'five', NOW, [{ t: NOW - HOUR / 2, used: 5, resetsAt: at(-0.4) }])!.rate)).toBe(20)
+  // too early, already reset, no reading
+  expect(pace({ used: 2, resetsAt: at(4.9) }, 'five', NOW)).toBe(null)
+  expect(pace({ used: 2, resetsAt: at(-1) }, 'five', NOW)).toBe(null)
+  expect(pace(null, 'week', NOW)).toBe(null)
+})
+
+test('pace in words', () => {
+  expect(paceText(pace({ used: 68, resetsAt: at(48) }, 'week', NOW), 'week', 68)).toBe('темп 14% в день, можно до 16%')
+  expect(paceText(pace({ used: 10, resetsAt: at(0.5) }, 'five', NOW), 'five', 10)).toBe('темп 2% в час, хватит до сброса')
+  expect(paceText(pace({ used: 0, resetsAt: at(1) }, 'five', NOW), 'five', 0)).toContain('меньше 1%')
+  expect(paceText(null, 'five', 3)).toBe('темп пока не ясен')
+  expect(paceText(null, 'five', 100)).toBe('лимит исчерпан')
+})
+
+test('readings: one every two minutes, an hour of them', () => {
+  const s = (min: number) => ({ t: NOW + min * 60_000, used: 1, resetsAt: null })
+  expect(addSample([s(0)], s(1))).toHaveLength(1)
+  expect(addSample([s(0)], s(3))).toHaveLength(2)
+  expect(addSample([s(0), s(3)], s(62))).toHaveLength(2)
+})
+
+test('tips: at most two, the costliest first; none needed says so', () => {
+  const none = { plugins: 0, helpers: 0, reread: 0 }
+  const good = pace({ used: 10, resetsAt: at(2) }, 'five', NOW)
+  const bad = pace({ used: 90, resetsAt: at(3) }, 'five', NOW)
+  const calm = { ...SNAP, tokens: 20000, percent: 2 }
+  expect(tips(calm, none, good, null)).toEqual(['Расход в норме.'])
+  expect(tips(calm, none, null, null)).toEqual([])
+  const all = tips(SNAP, { plugins: 60000, helpers: 0.5, reread: 0 }, bad, null)
+  expect(all).toHaveLength(2)
+  expect(all[0]).toContain('кончится раньше сброса')
+  expect(all[1]).toContain('Чат длинный')
+  expect(tips(calm, { ...none, plugins: 60000 }, good, null)[0]).toContain('Плагины и навыки занимают 60 тыс.')
+})
+
+test('the desktop bar: as long as what is left, grey with no reading', () => {
+  expect(barSvg(0.5, true)).toContain('width="28.0"')
+  expect(barSvg(0.05, true)).toContain('#ef4444')
+  expect(barSvg(1, false)).not.toContain('clip-path')
+  expect(barSvg(0, true)).not.toContain('clip-path')
 })
 
 test('numbers in words', () => {
