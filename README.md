@@ -8,7 +8,7 @@ Usage limits for Claude Code: a small button in the footer next to the model pic
 - The chart is of the 5-hour window (solid: readings, dashes: where it goes at this pace).
 - Days: the percent of the weekly limit that went on each of the last seven days, today's norm and the chat that took most today. Counted from the day the plugin first saw the limit.
 - Chats: the share of each chat on this computer in what they spent in the 5-hour window. Chats' names and spend are kept in the plugin's own store on this computer; nothing is sent anywhere.
-- «Сжать чат» appears in a long chat and compacts it, as `/compact` does. Near the end of the limit the footer's words also glow after the light.
+- «Сжать чат» appears in a long chat and runs `/compact`; pressed during an answer, it waits for the end. Near the end of the limit the footer's words also glow after the light.
 - All figures are Claude Code's own, some of them estimates; counting them sends nothing and spends nothing.
 - Notifications: a toast when a limit passes 50%, 80% and 95% used, once per level and window, not repeated in every open chat. When a limit runs out, one more is booked for a minute after its reset; the app has to stay running for it.
 - `/limit` switches the button between the 5-hour and the weekly limit (`/limit 5ч`, `/limit неделя`).
