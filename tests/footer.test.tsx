@@ -203,7 +203,7 @@ test('near the end the words glow after the light, and rest again', () => {
   expect(glow(BEAT - 1)).toBe(0)
 })
 
-test('«Сжать чат» compacts between turns only', async ($, on) => {
+test('«Сжать чат» runs /compact, also when pressed during an answer', async ($, on) => {
   const clock = mock.clock(on, { now: NOW })
   let used = 14, compacted = 0
   const toasts: string[] = []
@@ -211,7 +211,8 @@ test('«Сжать чат» compacts between turns only', async ($, on) => {
   on('turn.start', (_: any, e: any) => ({ turnId: e.turnId }))
   on('turn.complete', (_: any, e: any) => ({ text: e.answer }))
   on('ui.toast', (_: any, e: any) => { toasts.push(e.text); return { value: undefined } })
-  on('session.compact', () => { compacted++; return { skip: 'проверка' } }) // a test has no conversation to compact
+  on('command.run', { command: 'compact' }, () => { if (++compacted === 3) throw new Error('занято'); return { text: compacted === 2 ? 'Error during compaction: нет сети' : '' } })
+  on('session.usage', () => ({ value: { startedAt: NOW, context: { tokens: 30000, window: 1000000, percent: 3 }, rateLimits: [] } }))
   on('ui.render', { component: 'SessionMode' }, ($: any, e: any) => { const { Text } = $.ui.resolve(e); return <Text>mode</Text> })
   on('ui.render', { component: 'AbovePrompt' }, ($: any, e: any) => { const { Text } = $.ui.resolve(e); return <Text>band</Text> })
   const footer = await $.ui.mount({ ...FOOTER, surface: 'desktop' })
@@ -219,15 +220,17 @@ test('«Сжать чат» compacts between turns only', async ($, on) => {
   await footer.press({ key: 'footer-ag-info' } as any)
   await $.turn.start({ text: 'Проверь футер', turnId: 'a' } as any)
   await band.press({ key: 'footer-ag-squeeze' } as any)
-  expect(compacted).toBe(0)
-  expect(toasts[0]).toContain('дождись')
+  expect(compacted).toBe(1)
+  expect(toasts).toEqual(['Сожму чат, как только закончится ответ', 'Чат сжат: было 184 тыс., стало 30 тыс.'])
   used = 20
   await $.turn.complete({ answer: 'Починил футер. Проверь.', durationMs: 1, isAborted: false, turnId: 'a', reason: 'answer' } as any)
   await clock.advance(100)
   await band.press({ key: 'footer-ag-squeeze' } as any)
-  expect(compacted).toBe(1)
-  expect(toasts[1]).toBe('Чат не сжат: проверка')
-  expect(squeezed({ tokensBefore: 184000, tokensAfter: 30000 })).toBe('Чат сжат: было 184 тыс., стало 30 тыс.')
+  expect(compacted).toBe(2)
+  expect(toasts[2]).toBe('Чат не сжат: Error during compaction: нет сети')
+  await band.press({ key: 'footer-ag-squeeze' } as any)
+  expect(toasts[3]).toContain('Чат не сжат') // the button is free again after a refusal
+  expect(squeezed('', 184000, 0)).toBe('Чат сжат')
   await footer.unmount()
   await band.unmount()
 })

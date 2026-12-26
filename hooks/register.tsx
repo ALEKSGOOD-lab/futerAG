@@ -516,18 +516,24 @@ export function chartSvg(points: Point[], to: Point | null, tone: Tone, intro: b
 // ---- the card's button and the notice that the limit is back ----
 
 export const isLong = (s: Snap) => s.percent >= 50 || s.tokens >= 150_000
-export function squeezed(done: { skip?: string; tokensBefore?: number; tokensAfter?: number }): string {
-  if (done.skip) return `Чат не сжат: ${done.skip}`
-  return done.tokensBefore && done.tokensAfter ? `Чат сжат: было ${ruNum(done.tokensBefore)}, стало ${ruNum(done.tokensAfter)}` : 'Чат сжат'
+// `said` is what `/compact` printed: on success nothing to show, else why it did not work.
+export function squeezed(said: string, before: number, after: number): string {
+  if (/error|fail|cancel|not enough|unchanged/i.test(said)) return `Чат не сжат: ${said.slice(0, 160)}`
+  return after > 0 && after < before ? `Чат сжат: было ${ruNum(before)}, стало ${ruNum(after)}` : 'Чат сжат'
 }
+// The app has no `$.session.compact` ("not available in a headless session yet"), so the button runs `/compact` itself:
+// the engine queues it and runs it once the answer ends.
 async function squeeze($: any) {
   if (await read($, squeezing)) return
-  if ((await read($, turn)).busy) return void $.ui.toast('Сначала дождись конца ответа, потом нажми ещё раз')
   await update($, squeezing, () => true)
+  if ((await read($, turn)).busy) $.ui.toast('Сожму чат, как только закончится ответ')
+  const before = (await read($, snap)).tokens
   try {
-    $.ui.toast(squeezed(await $.session.compact()))
-  } catch {
-    $.ui.toast('Не получилось сжать чат. Дождись конца ответа и попробуй ещё раз')
+    const said = (await $.command.run({ command: 'compact' }))?.text ?? ''
+    const after = await $.session.usage().then((u: any) => u.context?.tokens ?? 0, () => 0)
+    $.ui.toast(squeezed(said, before, after))
+  } catch (err) {
+    $.ui.toast(`Чат не сжат: ${String((err as any)?.message ?? err).slice(0, 160)}`)
   }
   await update($, squeezing, () => false)
 }
