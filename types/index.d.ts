@@ -8,6 +8,6 @@ export type Sample = { t: number; used: number; resetsAt: string | null }
 
 declare module 'claude-code' {
   interface PluginState {
-    'footer-ag': { snap: Snap; tick: number; view: View; minute: number; open: boolean; reveal: number; extras: Extras; samples: Sample[] }
+    'footer-ag': { snap: Snap; view: View; minute: number; open: boolean; extras: Extras; samples: Sample[] }
   }
 }

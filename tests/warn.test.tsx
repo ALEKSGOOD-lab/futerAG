@@ -86,7 +86,7 @@ test('a narrow window stacks the card columns', async ($, on) => {
     return <Text>engine band</Text>
   })
   const footer = await $.ui.mount({ ...FOOTER, surface: 'desktop' } as any)
-  const band = await $.ui.mount({ plugin: 'footer-ag', component: 'AbovePrompt', props: { hasSurvey: false, isWorking: false, maxRows: 20, bodyColumns: 60 }, surface: 'desktop' } as any)
+  const band = await $.ui.mount({ plugin: 'footer-ag', component: 'AbovePrompt', props: { hasSurvey: false, isWorking: false, maxRows: 20, bodyColumns: 50 }, surface: 'desktop' } as any)
   await footer.press({ key: 'footer-ag-info' } as any)
   await clock.advance(600)
   const card: any = await band.find({ key: 'footer-ag-card' })

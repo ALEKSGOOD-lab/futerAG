@@ -1,1 +1,1 @@
-{ "name": "footer-ag", "version": "1.2.1", "description": "Animated limit bar in the footer (5 h / weekly) with an ⓘ details card above the prompt, pace forecast, tips and limit notifications", "types": "./types/index.d.ts", "hooks": ["./hooks/hooks.json"] }
+{ "name": "footer-ag", "version": "1.3.0", "description": "Лимиты Claude внизу окна: одна кнопка с остатком и временем до сброса. По нажатию открывается карточка: 5 часов, неделя, этот чат и советы, как тратить меньше.", "types": "./types/index.d.ts", "hooks": ["./hooks/hooks.json"] }
