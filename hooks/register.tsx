@@ -1,6 +1,6 @@
 import { atom, read, update } from 'claude-code'
 import type { Register } from 'claude-code'
-import type { Cache, ChatSpend, Cost, Days, Extras, Limit, Page, Sample, Snap, Turn, View } from '../types'
+import type { ChatSpend, Days, Limit, Page, Sample, Snap, Turn, View } from '../types'
 
 const snap = atom({ plugin: 'footer-ag', key: 'snap' } as const, { tokens: 0, window: 0, percent: 0, five: null, week: null } as Snap)
 const view = atom({ plugin: 'footer-ag', key: 'view' } as const, 'five' as View)
@@ -12,14 +12,8 @@ const turn = atom({ plugin: 'footer-ag', key: 'turn' } as const, { busy: false, 
 // the details card above the prompt: opened and closed by the footer's button
 const open = atom({ plugin: 'footer-ag', key: 'open' } as const, false)
 
-// what the card's lower part shows, since when, and whether it turns by itself (a press on a tab stops it)
-const page = atom({ plugin: 'footer-ag', key: 'page' } as const, { id: 'chart', at: 0, turns: true } as Page)
-// this chat's costliest answers, the costliest first
-const costs = atom({ plugin: 'footer-ag', key: 'costs' } as const, [] as Cost[])
-// the percent of the limit the last answers took, newest last: what the next one may take
-const recent = atom({ plugin: 'footer-ag', key: 'recent' } as const, [] as number[])
-// when this chat's prompt cache goes cold, and how much is then read again at full price
-const cache = atom({ plugin: 'footer-ag', key: 'cache' } as const, null as Cache | null)
+// the tab the card's lower part shows, and since when
+const page = atom({ plugin: 'footer-ag', key: 'page' } as const, { id: 'chart', at: 0 } as Page)
 // this chat's name in the app, and the spend already written to the shared ledger
 const title = atom({ plugin: 'footer-ag', key: 'title' } as const, '')
 const counted = atom({ plugin: 'footer-ag', key: 'counted' } as const, null as number | null)
@@ -29,26 +23,17 @@ const days = atom({ plugin: 'footer-ag', key: 'days' } as const, { last: null, d
 // the chat is being compacted from the card's button
 const squeezing = atom({ plugin: 'footer-ag', key: 'squeezing' } as const, false)
 
-// what the card's third column and the tips need beyond the snap: read when the card opens
-const extras = atom({ plugin: 'footer-ag', key: 'extras' } as const, { plugins: 0, helpers: 0, reread: 0 } as Extras)
 // readings of the 5-hour limit since its window began, from every chat: the chart, and how fast the limit goes now
 const samples = atom({ plugin: 'footer-ag', key: 'samples' } as const, [] as Sample[])
 
-// The card opens at once and the figures that take a moment to count follow it.
+// The card opens at once, on the tab it was left at.
 async function setOpen($: any, to: boolean) {
   if (to) {
-    // trouble: the advice first, else the chart
-    const s = await read($, snap)
     const now = await $.clock.now()
-    const calm = headline(s, now, pace(s.five, 'five', now, await read($, samples)), pace(s.week, 'week', now)).tone === 'success'
-    // a page the person pinned stays theirs
-    await update($, page, (old): Page => (old.turns ? { id: calm ? 'chart' : 'tips', at: now, turns: true } : { ...old, at: now }))
+    await update($, page, old => ({ ...old, at: now }))
   }
   await update($, open, () => to)
-  if (to) {
-    await loadChats($)
-    await loadExtras($)
-  }
+  if (to) await loadChats($)
 }
 
 // ---- colours and light ----
@@ -90,15 +75,7 @@ export const glow = (sinceBeat: number) =>
 
 // `strong` is what the eye should catch, `weak` stays grey until the light passes over it
 export type Scene = { strong: string; weak: string; tone: Tone; strongFirst: boolean }
-// What is known of the next answer: whether the chat has gone cold, and the percent the last ones took on average.
-export type Next = { cold: boolean; expect: number | null }
-export function nextOf(c: Cache | null, list: number[], now: number): Next {
-  return {
-    cold: c !== null && c.tokens >= 100_000 && now >= c.expiresAt,
-    expect: list.length >= 2 ? Math.round(list.reduce((a, b) => a + b, 0) / list.length) : null,
-  }
-}
-export function scenes(s: Snap, view: View, now: number, five: Pace | null, week: Pace | null, next: Next | null = null): Scene[] {
+export function scenes(s: Snap, view: View, now: number, five: Pace | null, week: Pace | null): Scene[] {
   const main = view === 'week' ? s.week : s.five
   const other = view === 'week' ? s.five : s.week
   if (!main) return [{ strong: '—', weak: '', tone: 'success', strongFirst: true }]
@@ -107,16 +84,13 @@ export function scenes(s: Snap, view: View, now: number, five: Pace | null, week
   const own: Scene = { strong: pct(main), weak: until, tone: levelColor(left(main.used)), strongFirst: true }
   // something is wrong: it takes most of the time
   if (main.used >= 100) return [{ strong: 'лимит всё', weak: until && `ещё ${until}`, tone: 'error', strongFirst: true }]
-  if (next?.expect && s.five && next.expect >= 100 - s.five.used) return [own, ...Array(2).fill({ strong: 'может не хватить', weak: 'на ответ', tone: 'error', strongFirst: false })]
   const pc = view === 'week' ? week : five
   if (pc && !pc.ok) return [own, ...Array(2).fill({ strong: spell(pc.lastsMs), weak: 'хватит на', tone: 'error', strongFirst: false })]
   if (s.percent >= 80) return [own, ...Array(2).fill({ strong: 'сожми чат', weak: `${Math.round(100 - s.percent)}%`, tone: 'warning', strongFirst: true })]
-  if (next?.cold) return [own, ...Array(2).fill({ strong: 'ответ дороже', weak: 'чат остыл', tone: 'warning', strongFirst: false })]
   // all is well: mostly the limit, now and then the rest
   const out = [own, { ...own, weak: 'осталось', strongFirst: false }]
   if (other) out.push({ strong: pct(other), weak: view === 'week' ? '5 часов' : 'неделя', tone: levelColor(left(other.used)), strongFirst: false }, own, own)
   if (s.window > 0) out.push({ strong: `${Math.round(100 - s.percent)}%`, weak: 'чат', tone: levelColor(1 - s.percent / 100), strongFirst: false })
-  if (next?.expect && next.expect >= 3) out.push(own, own, { strong: `≈${next.expect}%`, weak: 'следующий ответ', tone: costTone(next.expect), strongFirst: false })
   return out
 }
 
@@ -161,25 +135,7 @@ function startFrames($: any) {
   })
 }
 
-// The card's lower part turns to the next page by itself while the card is open. The chart stays twice as long.
 export type PageId = Page['id']
-export const PAGE_MS = 8000
-export const stay = (id: PageId) => (id === 'chart' ? 2 * PAGE_MS : PAGE_MS)
-// pages with something to show, in order; `all` adds the ones a press may still open
-export function pagesOf(has: { chart: boolean; days: boolean; eaters: boolean; chats: boolean }, all = false): PageId[] {
-  return [...(has.chart ? ['chart'] : []), ...(has.days ? ['days'] : []), ...(has.eaters || all ? ['eaters'] : []), ...(has.chats || all ? ['chats'] : []), 'tips'] as PageId[]
-}
-function startPages($: any) {
-  $.clock.every(1000, async () => {
-    if (!(await read($, open))) return
-    const now = await $.clock.now()
-    const cur = await read($, page)
-    if (!cur.turns || now - cur.at < stay(cur.id)) return
-    const s = await read($, snap)
-    const list = pagesOf({ chart: !!s.five?.resetsAt, days: !!s.week, eaters: (await read($, costs)).length > 0, chats: (await read($, chats)).length > 1 })
-    await update($, page, () => ({ id: list[(list.indexOf(cur.id) + 1) % list.length]!, at: now, turns: true }))
-  })
-}
 
 export function fmt(n: number): string {
   return n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${Math.round(n / 1e3)}k` : `${n}`
@@ -253,7 +209,6 @@ export const register: Register = on => {
     await $.command.register({ name: 'limit', description: 'Лимиты: /limit 5ч или /limit неделя — что показывает полоска (без аргумента — переключить)' })
     await update($, samples, () => (Array.isArray(past) ? past : []))
     await update($, squeezing, () => false)
-    await noteCache($, u.promptCache)
     // what a resumed chat spent before is not today's
     await update($, counted, old => old ?? u.cost?.usd ?? 0)
     const week = (await $.store.get('days')) as Days | undefined
@@ -263,7 +218,6 @@ export const register: Register = on => {
       if (await read($, open)) await loadChats($)
     })
     startFrames($)
-    startPages($)
     return result
   })
 
@@ -276,13 +230,9 @@ export const register: Register = on => {
     await remember($, fresh)
     await bookReturn($, 'five', fresh.five)
     await bookReturn($, 'week', fresh.week)
-    await noteCache($, e.promptCache)
     await noteSpend($, e.cost?.usd, fresh.five)
     await noteDay($, fresh.week)
-    if (await read($, open)) {
-      await loadChats($)
-      await loadExtras($)
-    }
+    if (await read($, open)) await loadChats($)
     await update($, snap, old => ({ ...fresh, five: fresh.five ?? old.five, week: fresh.week ?? old.week }))
     return next(e)
   })
@@ -297,21 +247,14 @@ export const register: Register = on => {
     if (e.agentId) return next(e) // a helper's run, not this chat's own
     const s = await read($, snap)
     const now = await $.clock.now()
-    const usd = await spentUsd($)
-    await update($, turn, () => ({ busy: true, used: s.five?.used ?? null, at: now, usd, name: nameOf(e.text) }))
+    await update($, turn, () => ({ busy: true, used: s.five?.used ?? null, at: now }))
     if (!(await read($, title))) await update($, title, () => nameOf(e.text))
     return next(e)
   })
   on('turn.complete', async ($, e, next) => {
     if (e.agentId) return next(e)
     const now = await $.clock.now()
-    const t = await read($, turn)
-    await update($, turn, () => ({ ...t, busy: false, at: now }))
-    const cost = costOf(t, (await read($, snap)).five, await spentUsd($), e.answer, now)
-    if (cost) {
-      await update($, costs, list => addCost(list, cost))
-      await update($, recent, list => [...list, cost.percent].slice(-3))
-    }
+    await update($, turn, t => ({ ...t, busy: false, at: now }))
     return next(e)
   })
 
@@ -327,7 +270,7 @@ export const register: Register = on => {
     await read($, tick)
     const now = await $.clock.now()
     const { Box, Text, Button } = $.ui.resolve(e)
-    const all = scenes(s, v, now, pace(s.five, 'five', now, list), pace(s.week, 'week', now), t.busy ? null : nextOf(await read($, cache), await read($, recent), now))
+    const all = scenes(s, v, now, pace(s.five, 'five', now, list), pace(s.week, 'week', now))
     const beat = Math.floor(now / BEAT)
     const spent = spentScene(t, s, now)
     const scene = spent ?? all[beat % all.length]!
@@ -422,84 +365,13 @@ export function paceText(p: Pace | null, kind: View, used: number): string {
 }
 const spell = (ms: number) => longLeft(new Date(ms).toISOString(), 0)
 
-// ---- what eats the limit, and what to do about it ----
+// ---- every chat's spend, the week by days ----
 
-const PLUGIN_ROWS = ['mcp_tools', 'mcp_instructions', 'skills', 'custom_agents', 'memory_files']
-async function loadExtras($: any) {
-  const x: Extras = { plugins: 0, helpers: 0, reread: 0 }
-  try {
-    // "summary" is counted locally: it sends nothing and spends nothing
-    const u = await $.session.usage({ breakdown: 'summary' })
-    for (const row of u.context.breakdown?.categories ?? []) {
-      if (row.kind === 'used' && PLUGIN_ROWS.includes(row.id)) x.plugins += row.tokens
-    }
-    const cache = u.promptCache
-    if (cache && !cache.isWarm) x.reread = cache.recacheTokens ?? 0
-    const total = u.cost?.usd ?? 0
-    if (total >= 0.5) {
-      let helpers = 0
-      for (const a of await $.agent.list()) helpers += a.cost?.usd ?? 0
-      x.helpers = Math.min(1, helpers / total)
-    }
-  } catch {
-    // no figures here: the card shows what it has, with fewer tips
-  }
-  await update($, extras, () => x)
-}
-
-// At most two, the costliest problem first; nothing to fix, one line that says so.
-export function tips(s: Snap, x: Extras, five: Pace | null, week: Pace | null): string[] {
-  const out: string[] = []
-  if (five && !five.ok) out.push('Снизь усилие или возьми модель полегче: так лимит дотянет до сброса.')
-  else if (week && !week.ok) out.push('Сильную модель оставь для сложных задач: так неделя дотянет до сброса.')
-  if (s.percent >= 80) out.push('Чат почти заполнен. Сожми его или начни новый.')
-  else if (x.reread >= 100_000) out.push('После перерыва следующий ответ обойдётся дороже. Новую задачу лучше начать в новом чате.')
-  else if (s.tokens >= 150_000) out.push('Чат длинный, каждый шаг стоит дороже. Новую задачу начни в новом чате.')
-  if (x.helpers >= 0.4) out.push(`Помощники съели ${Math.round(x.helpers * 100)}% расхода этого чата. Зови их только на большие задачи.`)
-  if (x.plugins >= 25_000) out.push(`Плагины и навыки берут ${ruNum(x.plugins)} в каждом чате. Отключи ненужные.`)
-  if (!out.length && (five || week)) out.push('Расход в норме.')
-  if (week && week.ok && s.week) out.push(`Неделя: ${paceText(week, 'week', s.week.used)}.`)
-  return out.slice(0, 2)
-}
-
-// ---- the costliest answers ----
-
-async function spentUsd($: any): Promise<number> {
-  try {
-    return (await $.session.usage()).cost?.usd ?? 0
-  } catch {
-    return 0
-  }
-}
-const short = (text: string, max = 140) => {
-  if (text.length <= max) return text
-  const cut = text.slice(0, max)
-  return cut.slice(0, cut.lastIndexOf(' ') > max / 2 ? cut.lastIndexOf(' ') : max).replace(/[\s.,:;!?–-]+$/, '') + '…'
-}
-// What was asked. Text the app itself puts in tags is no part of it.
+// A chat without a name in the app goes by its first request. Text the app itself puts in tags is no part of it.
 export function nameOf(text: string): string {
-  return short(text.replace(/<([a-z][\w-]*)[^>]*>[\s\S]*?<\/\1>/gi, ' ').replace(/\s+/g, ' ').trim()) || 'продолжение работы'
+  const plain = text.replace(/<([a-z][\w-]*)[^>]*>[\s\S]*?<\/\1>/gi, ' ').replace(/\s+/g, ' ').trim()
+  return plain.length > 60 ? plain.slice(0, 60).trimEnd() + '…' : plain
 }
-// What the answer says was done: its first sentence, without the markup.
-export function answerName(answer: string): string {
-  const line = answer.replace(/```[\s\S]*?(```|$)/g, ' ').split('\n').map(x => x.replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/^[\s#>*+-]+|[*`_]+/g, '').trim()).find(x => /[\p{L}\d]/u.test(x)) ?? ''
-  return short((/^.{12,}?[.!?](?=\s|$)/u.exec(line)?.[0] ?? line).replace(/[.:]$/, ''))
-}
-// The limit's percent that went during the turn. When a new window began meanwhile, what it holds so far.
-export function costOf(t: Turn, five: Limit | null, usd: number, answer = '', at = 0): Cost | null {
-  if (!t.name || t.used === null || !five) return null
-  return { name: answerName(answer) || `запрос «${t.name}»`, percent: Math.round(five.used >= t.used ? five.used - t.used : five.used), usd: Math.max(0, usd - (t.usd ?? 0)), at }
-}
-export function addCost(list: Cost[], c: Cost): Cost[] {
-  return [...list, c].sort((a, b) => b.percent - a.percent || b.usd - a.usd).slice(0, 3)
-}
-
-// ---- what goes cold, every chat's spend, the week by days ----
-
-async function noteCache($: any, c: any) {
-  if (c?.expiresAt) await update($, cache, () => ({ expiresAt: c.expiresAt, tokens: c.recacheTokens ?? 0 }))
-}
-
 export function dateKey(ms: number): string {
   const d = new Date(ms)
   return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}`
@@ -613,8 +485,9 @@ export function forecast(lim: Limit, pc: Pace | null, now: number): string {
   return `к сбросу останется ${Math.round(100 * left(lim.used + (pc.rate * (Date.parse(lim.resetsAt!) - now)) / HOUR))}%`
 }
 // Solid: readings. Dots: before the first of them. Dashes: where it goes at this pace.
-export function chartSvg(points: Point[], to: Point | null, tone: Tone, intro: boolean): string {
-  const W = 560, H = 50
+// The app stretches a picture to the full width and its height with it, so `W` follows the window and the height holds.
+export function chartSvg(points: Point[], to: Point | null, tone: Tone, intro: boolean, W = 560): string {
+  const H = 44
   const at = (p: Point) => `${(6 + p.x * (W - 12)).toFixed(1)} ${(6 + (1 - p.y) * (H - 12)).toFixed(1)}`
   const [a, b] = HUES[tone].map(hex)
   const first = points[0]!, last = points[points.length - 1]!
@@ -709,28 +582,26 @@ export function wordsSvg(text: string, tone: Tone, size: number, width: number, 
     `<animateTransform attributeName="gradientTransform" type="translate" from="0 0" to="${span * 2} 0" dur="5s" repeatCount="indefinite"/></linearGradient></defs>` +
     `<text x="0" y="${Math.round(size * 0.98)}" font-size="${size}" font-weight="650" fill="url(#g)">${xml(text)}</text></svg>`
 }
-export function barSvg(rest: number, delay = 0): string {
+export function barSvg(rest: number, delay = 0, W = 240): string {
   const [a, b] = HUES[levelColor(rest / 100)].map(hex)
-  const w = rest <= 0 ? 0 : Math.max(8, Math.round(rest * 2.4))
-  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 8"><style>` +
+  const w = rest <= 0 ? 0 : Math.max(8, Math.round((rest * W) / 100))
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} 8"><style>` +
     `@keyframes grow{from{transform:translateX(-${w}px)}}.f{animation:grow 1s ${delay}s cubic-bezier(.2,.7,.2,1) backwards}` +
     `@keyframes glint{0%{transform:translateX(-70px)}55%,100%{transform:translateX(${w}px)}}.s{animation:glint 4s ${delay + 1}s ease-in-out infinite backwards}${STILL}</style>` +
     `<defs><linearGradient id="g"><stop offset="0" stop-color="${a}"/><stop offset="1" stop-color="${b}"/></linearGradient>` +
     `<linearGradient id="s"><stop offset="0" stop-color="#fff" stop-opacity="0"/><stop offset=".5" stop-color="#fff" stop-opacity=".65"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></linearGradient>` +
-    `<clipPath id="t"><rect width="240" height="8" rx="4"/></clipPath><clipPath id="c"><rect width="${w}" height="8" rx="4"/></clipPath></defs>` +
-    `<rect width="240" height="8" rx="4" fill="#808080" fill-opacity=".25"/>` +
+    `<clipPath id="t"><rect width="${W}" height="8" rx="4"/></clipPath><clipPath id="c"><rect width="${w}" height="8" rx="4"/></clipPath></defs>` +
+    `<rect width="${W}" height="8" rx="4" fill="#808080" fill-opacity=".25"/>` +
     (w ? `<g clip-path="url(#t)"><g class="f"><g clip-path="url(#c)"><rect width="${w}" height="8" fill="url(#g)"/><rect class="s" width="70" height="8" fill="url(#s)"/></g></g></g>` : '') + `</svg>`
 }
 
 // The card above the prompt. The app gives it at most 15 lines or half the window and scrolls the rest, so it is a low
 // plate of one height: a headline with the buttons, three columns with the one that matters now lit up, and one lower
-// part where the chart, the days, the costliest answers, the chats and the tips take turns.
+// part with tabs: the chart, the days, the chats.
 async function drawCard($: any, e: any) {
   if (!(await read($, open))) return null
   const s = await read($, snap)
-  const x = await read($, extras)
   const list = await read($, samples)
-  const top = await read($, costs)
   const busy = await read($, squeezing)
   const cur = await read($, page)
   const everyone = await read($, chats)
@@ -739,7 +610,8 @@ async function drawCard($: any, e: any) {
   const now = await $.clock.now()
   const { Box, Text, Button, Svg: Picture } = $.ui.resolve(e) as any
   const Svg = e.surface === 'terminal' ? undefined : Picture // the terminal draws no pictures
-  const narrow = (e.props?.bodyColumns ?? 100) < 75
+  const columns = e.props?.bodyColumns ?? 100
+  const narrow = columns < 75
   const five = pace(s.five, 'five', now, list)
   const week = pace(s.week, 'week', now)
   const head = headline(s, now, five, week)
@@ -748,7 +620,7 @@ async function drawCard($: any, e: any) {
     Svg ? <Svg key={key} alt={text} source={wordsSvg(text, tone, size, width, delay)} /> : <Text key={key} bold color={tone}>{text}</Text>
   const bar = (rest: number, delay: number) =>
     Svg ? (
-      <Box key="bar" height={0.45} flexShrink={0} overflow="hidden"><Svg key="b" alt="" source={barSvg(rest, delay)} /></Box>
+      <Box key="bar" height={0.45} flexShrink={0} overflow="hidden"><Svg key="b" alt="" source={barSvg(rest, delay, Math.round(columns * 3))} /></Box>
     ) : (
       <Box key="bar" width="100%" height={1} backgroundColor="userMessageBackground">
         <Box width={`${rest}%`} height={1} backgroundColor={hex(HUES[levelColor(rest / 100)][0])} />
@@ -784,35 +656,25 @@ async function drawCard($: any, e: any) {
 
   const plot = s.five && Svg ? chart(s.five, five, list, now) : null
   const shared = shares(everyone, s.five?.resetsAt ?? null)
-  const tabs = pagesOf({ chart: !!plot, days: !!s.week && !!Svg, eaters: top.length > 0, chats: shared.length > 1 }, true)
+  const tabs = [...(plot ? ['chart'] : []), ...(s.week && Svg ? ['days'] : []), 'chats'] as PageId[]
   const id = tabs.includes(cur.id) ? cur.id : tabs[0]!
   const tab = (to: PageId, name: string) => (
     <Button key={`footer-ag-tab-${to}`} plain label={name} onPress={async () => {
       const at = await $.clock.now()
-      // a press stops the turning on that page; one more on the same page lets it turn again
-      await update($, page, old => ({ id: to, at, turns: !old.turns && old.id === to }))
+      await update($, page, () => ({ id: to, at }))
     }}>
       <Text key="t" size="footnote" weight={id === to ? 'semibold' : undefined} color={id === to ? hex(HUES[head.tone][1]) : undefined} dimColor={id !== to}>{name}</Text>
     </Button>
   )
-  const TABS: Record<PageId, string> = { chart: 'График', days: 'Дни', eaters: 'Ответы', chats: 'Чаты', tips: 'Советы' }
-  const aside = id === 'eaters' ? 'сколько лимита съел ответ' : id === 'chats' ? 'доля расхода за 5 часов' : id === 'days' ? 'расход недели по дням' : s.five ? forecast(s.five, five, now) : ''
-  const line = (key: string, before: string, name: string, percent: number, color: string | undefined, rows: number) => (
-    <Box key={key} flexDirection="row" justifyContent="space-between" gap={2}>
-      <Box key="n" flexDirection="row" flexShrink={1} gap={1}>
-        {before ? <Box key="b" flexShrink={0}><Text size="footnote" dimColor tabular>{before}</Text></Box> : null}
-        {rows > 1 ? <Text key="t" size="footnote" maxLines={rows}>{name}</Text> : <Text key="t" size="footnote" wrap="truncate">{name}</Text>}
-      </Box>
-      <Box key="p" flexShrink={0}><Text size="footnote" weight="semibold" tabular color={color}>{percent >= 1 ? `${percent}%` : '<1%'}</Text></Box>
-    </Box>
-  )
+  const TABS: Record<PageId, string> = { chart: 'График', days: 'Дни', chats: 'Чаты' }
+  const aside = id === 'chats' ? 'доля расхода за 5 часов' : id === 'days' ? 'расход недели по дням' : s.five ? forecast(s.five, five, now) : ''
   const body = () => {
     if (id === 'chart' && plot && s.five) {
       return (
         <Box key="chart" flexDirection="row" alignItems="flex-end" gap={1}>
           <Box key="a" flexShrink={0}>{note('a', resetText(new Date(Date.parse(s.five.resetsAt!) - SPAN.five).toISOString(), false))}</Box>
-          <Box key="p" flexGrow={1} flexShrink={1}>
-            <Svg key="svg" alt={`Остаток лимита за 5 часов, ${forecast(s.five, five, now)}`} source={chartSvg(plot.points, plot.to, levelColor(left(s.five.used)), now - cur.at < 1500)} />
+          <Box key="p" height={2.3} flexGrow={1} flexShrink={1} overflow="hidden" alignItems="flex-end">
+            <Svg key="svg" alt={`Остаток лимита за 5 часов, ${forecast(s.five, five, now)}`} source={chartSvg(plot.points, plot.to, levelColor(left(s.five.used)), now - cur.at < 1500, Math.max(240, columns * 9 - 110))} />
           </Box>
           <Box key="b" flexShrink={0}>{note('b', resetText(s.five.resetsAt, false))}</Box>
         </Box>
@@ -833,17 +695,14 @@ async function drawCard($: any, e: any) {
         </Box>
       )
     }
-    if (id === 'eaters') {
-      return top.length
-        ? top.map((c, i) => line(String(i), c.at ? resetText(new Date(c.at).toISOString(), false) : '', c.at ? c.name : `запрос «${c.name}»`, c.percent, hex(HUES[costTone(c.percent)][0]), top.length === 1 ? 3 : 1))
-        : note('none', 'Появится после следующего ответа.')
-    }
-    if (id === 'chats') {
-      return shared.length
-        ? shared.map((c, i) => line(String(i), '', c.isOwn ? `${c.name} (этот чат)` : c.name, c.percent, undefined, 1))
-        : note('none', 'Появится после следующего ответа.')
-    }
-    return tips(s, x, five, week).slice(0, narrow ? 1 : 2).map((line, i) => <Text key={String(i)} size="footnote" maxLines={narrow ? 2 : 1}>{line}</Text>)
+    return shared.length
+      ? shared.map((c, i) => (
+          <Box key={String(i)} flexDirection="row" justifyContent="space-between" gap={2}>
+            <Text key="n" size="footnote" wrap="truncate">{c.isOwn ? `${c.name} (этот чат)` : c.name}</Text>
+            <Box key="p" flexShrink={0}><Text size="footnote" weight="semibold" tabular>{c.percent >= 1 ? `${c.percent}%` : '<1%'}</Text></Box>
+          </Box>
+        ))
+      : note('none', 'Появится после следующего ответа.')
   }
 
   return (
@@ -865,9 +724,9 @@ async function drawCard($: any, e: any) {
           <Box key="names" flexDirection="row" flexShrink={0} gap={2}>
             {tabs.map(to => tab(to, TABS[to]))}
           </Box>
-          {aside && !narrow ? note('f', aside, (id === 'chart' || id === 'tips') && five && !five.ok ? 'error' : undefined) : null}
+          {aside && !narrow ? note('f', aside, id === 'chart' && five && !five.ok ? 'error' : undefined) : null}
         </Box>
-        <Box key="page" flexDirection="column" height={Svg ? 2.6 : undefined}>{body()}</Box>
+        <Box key="page" flexDirection="column" height={Svg ? 2.6 : undefined} overflow="hidden">{body()}</Box>
       </Box>
     </Box>
   )
