@@ -1,5 +1,5 @@
 import { test, expect, mock } from 'claude-code/testing'
-import { addSample, barSvg, pace, paceText, ruNum, tips } from '../hooks/register'
+import { addDay, addSample, addSpend, barSvg, BEAT, chart, chartSvg, dateKey, dayNorm, daysSvg, forecast, glow, headline, nameOf, pace, paceText, paint, ruNum, scenes, shares, spentScene, squeezed, SWEEP, wordsSvg } from '../hooks/register'
 
 const NOW = Date.parse('2026-11-08T00:00:00Z')
 const SNAP = {
@@ -35,70 +35,98 @@ function seed(on: any) {
 }
 
 for (const surface of ['desktop', 'terminal'] as const) {
-  test(`${surface}: footer = live values + ⓘ, nothing else`, async ($, on) => {
+  test(`${surface}: the footer is one button with the percent and the time`, async ($, on) => {
     seed(on)
     const ui = await $.ui.mount({ ...FOOTER, surface })
-    // 14% used: the bar and the number both show what is left
-    expect(await ui.find({ type: 'Text', text: /86%/ })).toBeDefined()
-    // no extra label: the slot is narrow and the reset time must fit whole
-    expect(await ui.find({ type: 'Text', text: '5ч' })).toBeUndefined()
-    expect(String((await ui.find({ key: 'footer-ag-info' }))?.props.label)).toContain('ⓘ')
-    expect(await ui.find({ type: 'Text', text: /лимит|потрачено|токен|сброс/i })).toBeUndefined()
+    const button = await ui.find({ key: 'footer-ag-info' })
+    // 14% used: the number shows what is left
+    expect(button?.text).toContain('86%')
+    expect(button?.text).toContain('3:55')
+    // the desktop drops pictures there and moves loose text behind the button
+    expect(await ui.find({ type: 'Svg' } as any)).toBeUndefined()
     await ui.unmount()
   })
 
-  test(`${surface}: ⓘ unfolds the card above the prompt row by row, «Скрыть» folds it away`, async ($, on) => {
-    const clock = seed(on)
+  test(`${surface}: a press opens the whole card at once, another press or «Скрыть» closes it`, async ($, on) => {
+    seed(on)
     const footer = await $.ui.mount({ ...FOOTER, surface })
     const band = await $.ui.mount({ ...BAND, surface } as any)
-    const below = await $.ui.mount({ ...HINT, surface } as any)
-
-    // closed: the band is left to the engine
     expect(await band.find({ key: 'footer-ag-card' })).toBeUndefined()
 
     await footer.press({ key: 'footer-ag-info' } as any)
-    expect(String((await footer.find({ key: 'footer-ag-info' }))?.props.label)).toContain('✕')
-
-    // one frame in: the headings are sliding in, the reset times not yet
-    await clock.advance(30)
-    let card = await band.find({ key: 'footer-ag-card' })
-    expect(card?.text).toContain('5 часов')
-    expect(card?.text).not.toContain('сброс через')
-
-    // half a second later: fully open
-    await clock.advance(600)
-    card = await band.find({ key: 'footer-ag-card' })
-    expect(card?.text).toContain('Неделя')
-    expect(card?.text).toContain('осталось 86%')
-    expect(card?.text).toContain('сброс через 3 ч 55 мин')
-    expect(card?.text).toContain('занято 184 тыс. из 1 млн токенов')
-    expect(card?.text).toContain('Чат длинный')
+    // no clock moved: nothing waits for a frame. The figures are in the pictures on the desktop, in text elsewhere
+    const card = JSON.stringify(await band.find({ key: 'footer-ag-card' }))
+    for (const words of ['Всё спокойно', '5 часов', 'Неделя', '86%', '93%', '82%', 'осталось', 'свободно', 'сброс через 3 ч 55 мин', 'занято 184 тыс. из 1 млн', 'Чаты']) {
+      expect(card).toContain(words)
+    }
+    expect(card.includes('<svg')).toBe(surface === 'desktop')
 
     await band.press({ key: 'footer-ag-close' } as any)
-    expect(String((await footer.find({ key: 'footer-ag-info' }))?.props.label)).toContain('ⓘ')
-    await clock.advance(300)
     expect(await band.find({ key: 'footer-ag-card' })).toBeUndefined()
-    // the band is the engine's again, and nothing was ever drawn under the prompt
     expect(await band.find({ type: 'Text', text: 'engine band' })).toBeDefined()
-    expect(await below.find({ key: 'footer-ag-card' })).toBeUndefined()
 
+    await footer.press({ key: 'footer-ag-info' } as any)
+    expect(await band.find({ key: 'footer-ag-card' })).toBeDefined()
+    await footer.press({ key: 'footer-ag-info' } as any)
+    expect(await band.find({ key: 'footer-ag-card' })).toBeUndefined()
     await footer.unmount()
     await band.unmount()
-    await below.unmount()
   })
 }
 
-test('ⓘ pressed again mid-way folds it back', async ($, on) => {
+test('a footer redraw keeps the button and its words', async ($, on) => {
   const clock = seed(on)
-  const footer = await $.ui.mount({ ...FOOTER, surface: 'desktop' })
-  const band = await $.ui.mount({ ...BAND, surface: 'desktop' } as any)
-  await footer.press({ key: 'footer-ag-info' } as any)
-  await clock.advance(70)
-  await footer.press({ key: 'footer-ag-info' } as any)
-  await clock.advance(300)
-  expect(await band.find({ key: 'footer-ag-card' })).toBeUndefined()
-  await footer.unmount()
-  await band.unmount()
+  const ui = await $.ui.mount({ ...FOOTER, surface: 'desktop' })
+  for (let i = 0; i < 5; i++) {
+    await clock.advance(700)
+    expect(await ui.find({ key: 'footer-ag-info' })).toBeDefined()
+  }
+  await ui.unmount()
+})
+
+test('the footer says what matters now', () => {
+  const words = (s: any, five: any = null) => scenes(s, 'five', NOW, five, null).map(x => (x.strongFirst ? [x.strong, x.weak] : [x.weak, x.strong]).filter(Boolean).join(' '))
+  expect(words(SNAP)).toEqual(['86% 3:55', 'осталось 86%', 'неделя 93%', '86% 3:55', '86% 3:55', 'чат 82%'])
+  const fast = pace({ used: 90, resetsAt: at(3) }, 'five', NOW)
+  expect(words({ ...SNAP, five: { used: 90, resetsAt: at(3) } }, fast)).toEqual(['10% 3:00', 'хватит на 13 мин', 'хватит на 13 мин'])
+  expect(words({ ...SNAP, five: { used: 100, resetsAt: at(1) } })).toEqual(['лимит всё ещё 1:00'])
+  expect(words({ ...SNAP, percent: 84 })[1]).toBe('сожми чат 16%')
+  expect(words({ ...SNAP, five: null })).toEqual(['—'])
+})
+
+test('the cost of the last answer shows for a moment', () => {
+  const t = { busy: false, used: 10, at: NOW }
+  expect(spentScene(t, SNAP, NOW + 1000)?.strong).toBe('4%')
+  expect(spentScene(t, SNAP, NOW + 60_000)).toBe(null)
+  expect(spentScene({ ...t, busy: true }, SNAP, NOW)).toBe(null)
+  expect(spentScene({ ...t, used: 14 }, SNAP, NOW)).toBe(null)
+  expect(spentScene({ ...t, used: 80 }, SNAP, NOW)).toBe(null) // the window started over in between
+})
+
+test('the letters: same words at every moment, still at both ends of the run', () => {
+  const [scene] = scenes(SNAP, 'five', NOW, null, null)
+  const at0 = paint(scene!, 0, false), mid = paint(scene!, 0.5, false), end = paint(scene!, 1, false)
+  expect(mid.map(c => c.ch).join('')).toBe(end.map(c => c.ch).join(''))
+  expect(mid).not.toEqual(end)
+  // new words are faint until the light has reached them
+  expect(paint(scene!, 0, true)[0]!.color).not.toBe(at0[0]!.color)
+  expect(SWEEP).toBeLessThan(BEAT)
+})
+
+test('the headline names the trouble and lights its column', () => {
+  const calm = headline(SNAP, NOW, null, null)
+  expect(calm).toEqual({ text: 'Всё спокойно, лимита хватает', tone: 'success', focus: 'chat' })
+  const bad = pace({ used: 90, resetsAt: at(3) }, 'five', NOW)
+  expect(headline(SNAP, NOW, bad, null)).toEqual({ text: 'Притормози: лимита хватит на 13 мин', tone: 'error', focus: 'five' })
+  expect(headline({ ...SNAP, percent: 84 }, NOW, null, null).focus).toBe('chat')
+  expect(headline({ ...SNAP, five: null, week: null }, NOW, null, null).focus).toBe(null)
+})
+
+test('the pictures: well-formed text, an empty bar has no fill, no outside links', () => {
+  expect(wordsSvg('a < b & c', 'error', 20, 100)).toContain('a &lt; b &amp; c')
+  expect(barSvg(0)).not.toContain('class="f"')
+  expect(barSvg(50)).toContain('width="120"')
+  for (const svg of [wordsSvg('x', 'success', 20, 100), barSvg(50)]) expect(svg.replace('http://www.w3.org/2000/svg', '')).not.toMatch(/https?:|data:|@import/)
 })
 
 test('the card yields the band to a survey', async ($, on) => {
@@ -123,7 +151,7 @@ test('pace: the average since the window began, or the last hour when known', ()
   // the same limit, but 15% went in the last half hour: 30% an hour, two hours left
   const fast = pace({ used: 40, resetsAt: at(3) }, 'five', NOW, [{ t: NOW - HOUR / 2, used: 25, resetsAt: at(3) }])!
   expect(fast.ok).toBe(false)
-  expect(paceText(fast, 'five', 40)).toBe('темп 30% в час, кончится через 2 ч 0 мин')
+  expect(paceText(fast, 'five', 40)).toBe('кончится через 2 ч 0 мин')
   // a reading from the window before does not count
   expect(Math.round(pace({ used: 40, resetsAt: at(3) }, 'five', NOW, [{ t: NOW - HOUR / 2, used: 5, resetsAt: at(-0.4) }])!.rate)).toBe(20)
   // too early, already reset, no reading
@@ -140,36 +168,116 @@ test('pace in words', () => {
   expect(paceText(null, 'five', 100)).toBe('лимит исчерпан')
 })
 
-test('readings: one every two minutes, an hour of them', () => {
+test('readings: one every two minutes, five hours of them', () => {
   const s = (min: number) => ({ t: NOW + min * 60_000, used: 1, resetsAt: null })
   expect(addSample([s(0)], s(1))).toHaveLength(1)
   expect(addSample([s(0)], s(3))).toHaveLength(2)
-  expect(addSample([s(0), s(3)], s(62))).toHaveLength(2)
-})
-
-test('tips: at most two, the costliest first; none needed says so', () => {
-  const none = { plugins: 0, helpers: 0, reread: 0 }
-  const good = pace({ used: 10, resetsAt: at(2) }, 'five', NOW)
-  const bad = pace({ used: 90, resetsAt: at(3) }, 'five', NOW)
-  const calm = { ...SNAP, tokens: 20000, percent: 2 }
-  expect(tips(calm, none, good, null)).toEqual(['Расход в норме.'])
-  expect(tips(calm, none, null, null)).toEqual([])
-  const all = tips(SNAP, { plugins: 60000, helpers: 0.5, reread: 0 }, bad, null)
-  expect(all).toHaveLength(2)
-  expect(all[0]).toContain('кончится раньше сброса')
-  expect(all[1]).toContain('Чат длинный')
-  expect(tips(calm, { ...none, plugins: 60000 }, good, null)[0]).toContain('Плагины и навыки занимают 60 тыс.')
-})
-
-test('the desktop bar: as long as what is left, grey with no reading', () => {
-  expect(barSvg(0.5, true)).toContain('width="28.0"')
-  expect(barSvg(0.05, true)).toContain('#ef4444')
-  expect(barSvg(1, false)).not.toContain('clip-path')
-  expect(barSvg(0, true)).not.toContain('clip-path')
+  expect(addSample([s(0), s(3)], s(302))).toHaveLength(2)
 })
 
 test('numbers in words', () => {
   expect(ruNum(184000)).toBe('184 тыс.')
   expect(ruNum(1000000)).toBe('1 млн')
   expect(ruNum(1500000)).toBe('1.5 млн')
+})
+
+test('the chart: this window only, the forecast ends at the reset or at zero', () => {
+  const lim = { used: 40, resetsAt: at(3) }
+  const list = [{ t: NOW - 6 * HOUR, used: 90, resetsAt: at(-3) }, { t: NOW - HOUR, used: 20, resetsAt: at(3) }]
+  const calm = chart(lim, pace(lim, 'five', NOW), list, NOW)!
+  expect(calm.points).toEqual([{ x: 0.2, y: 0.8 }, { x: 0.4, y: 0.6 }])
+  expect(calm.to?.x).toBe(1)
+  const fast = pace({ used: 90, resetsAt: at(3) }, 'five', NOW)
+  expect(chart({ used: 90, resetsAt: at(3) }, fast, [], NOW)!.to!.y).toBe(0)
+  expect(forecast({ used: 90, resetsAt: at(3) }, fast, NOW)).toContain('кончится в')
+  expect(chart({ used: 5, resetsAt: null }, null, [], NOW)).toBe(null)
+  // the line draws itself in only as the card opens
+  expect(chartSvg(calm.points, calm.to, 'success', true)).toContain('@keyframes draw')
+  expect(chartSvg(calm.points, calm.to, 'success', false)).not.toContain('@keyframes draw')
+  expect(chartSvg(calm.points, null, 'success', true)).not.toContain('NaN')
+})
+
+test('near the end the words glow after the light, and rest again', () => {
+  expect(glow(SWEEP - 1)).toBe(0)
+  expect(glow(SWEEP + 400)).toBeGreaterThan(0.9)
+  expect(glow(BEAT - 1)).toBe(0)
+})
+
+test('«Сжать чат» compacts between turns only', async ($, on) => {
+  const clock = mock.clock(on, { now: NOW })
+  let used = 14, compacted = 0
+  const toasts: string[] = []
+  on('state.get', (_: any, e: any, next: any) => (e.key === 'snap' ? { value: { value: { ...SNAP, five: { ...SNAP.five, used } }, version: 1 } } : next(e)))
+  on('turn.start', (_: any, e: any) => ({ turnId: e.turnId }))
+  on('turn.complete', (_: any, e: any) => ({ text: e.answer }))
+  on('ui.toast', (_: any, e: any) => { toasts.push(e.text); return { value: undefined } })
+  on('session.compact', () => { compacted++; return { skip: 'проверка' } }) // a test has no conversation to compact
+  on('ui.render', { component: 'SessionMode' }, ($: any, e: any) => { const { Text } = $.ui.resolve(e); return <Text>mode</Text> })
+  on('ui.render', { component: 'AbovePrompt' }, ($: any, e: any) => { const { Text } = $.ui.resolve(e); return <Text>band</Text> })
+  const footer = await $.ui.mount({ ...FOOTER, surface: 'desktop' })
+  const band = await $.ui.mount({ ...BAND, surface: 'desktop' } as any)
+  await footer.press({ key: 'footer-ag-info' } as any)
+  await $.turn.start({ text: 'Проверь футер', turnId: 'a' } as any)
+  await band.press({ key: 'footer-ag-squeeze' } as any)
+  expect(compacted).toBe(0)
+  expect(toasts[0]).toContain('дождись')
+  used = 20
+  await $.turn.complete({ answer: 'Починил футер. Проверь.', durationMs: 1, isAborted: false, turnId: 'a', reason: 'answer' } as any)
+  await clock.advance(100)
+  await band.press({ key: 'footer-ag-squeeze' } as any)
+  expect(compacted).toBe(1)
+  expect(toasts[1]).toBe('Чат не сжат: проверка')
+  expect(squeezed({ tokensBefore: 184000, tokensAfter: 30000 })).toBe('Чат сжат: было 184 тыс., стало 30 тыс.')
+  await footer.unmount()
+  await band.unmount()
+})
+
+test('every chat keeps its own spend, the page shows the shares of this window', () => {
+  const a = addSpend(undefined, 2, 'Рутина', at(3), NOW)
+  expect(addSpend(a, 1, 'Рутина', at(3), NOW)).toMatchObject({ usd: 3, today: 3 })
+  expect(addSpend(a, 1, 'Рутина', at(8), NOW)).toMatchObject({ usd: 1, today: 3 }) // a new window, the same day
+  const b = addSpend(undefined, 6, 'Сайт', at(3), NOW)
+  const past = addSpend(undefined, 9, 'Старый', at(-2), NOW)
+  expect(shares([{ ...a, isOwn: true }, b, past], at(3))).toEqual([{ name: 'Сайт', percent: 75, isOwn: false }, { name: 'Рутина', percent: 25, isOwn: true }])
+  expect(shares([], at(3))).toEqual([])
+})
+
+test('the week by days: differences between readings, a new week starts from nothing', () => {
+  const DAY = 24 * HOUR
+  const today = dateKey(NOW), next = dateKey(NOW + DAY)
+  let d = addDay({ last: null, days: {} }, { used: 60, resetsAt: at(72) }, NOW)
+  expect(d.days).toEqual({ [today]: 0 }) // what went before the first reading belongs to no day
+  d = addDay(d, { used: 64, resetsAt: at(72) }, NOW)
+  d = addDay(d, { used: 71, resetsAt: at(72) }, NOW + DAY)
+  expect(d.days).toEqual({ [today]: 4, [next]: 7 })
+  expect(addDay(d, { used: 3, resetsAt: at(240) }, NOW + DAY).days[next]).toBe(10)
+  expect(Object.keys(addDay(d, { used: 72, resetsAt: at(72) }, NOW + 9 * DAY).days)).toHaveLength(1)
+  expect(dayNorm({ used: 100, resetsAt: at(72) }, 0, NOW)).toBe(0)
+  expect(dayNorm({ used: 50, resetsAt: null }, 0, NOW)).toBe(null)
+  const svg = daysSvg(d, 16, NOW + DAY, true)
+  expect(svg.match(/<rect/g)).toHaveLength(7)
+  expect(svg).not.toContain('NaN')
+})
+
+test('a chat goes by its first request', () => {
+  expect(nameOf('<system-reminder>x</system-reminder> Проверь  футер')).toBe('Проверь футер')
+  expect(nameOf('слово '.repeat(60)).length).toBeLessThan(62)
+})
+
+test('the tabs change by a press alone, and the card opens on the one it was left at', async ($, on) => {
+  const clock = seed(on)
+  const footer = await $.ui.mount({ ...FOOTER, surface: 'desktop' })
+  const band = await $.ui.mount({ ...BAND, surface: 'desktop' } as any)
+  const shown = async () => JSON.stringify(await band.find({ key: 'page' } as any))
+  await footer.press({ key: 'footer-ag-info' } as any)
+  expect(await shown()).toContain('Остаток лимита')
+  await clock.advance(60_000)
+  expect(await shown()).toContain('Остаток лимита')
+  await band.press({ key: 'footer-ag-tab-days' } as any)
+  expect(await shown()).toContain('Сегодня ушло')
+  await footer.press({ key: 'footer-ag-info' } as any)
+  await footer.press({ key: 'footer-ag-info' } as any)
+  expect(await shown()).toContain('Сегодня ушло')
+  await footer.unmount()
+  await band.unmount()
 })
