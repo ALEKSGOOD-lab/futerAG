@@ -189,31 +189,30 @@ let ticking = false
 function startTicks($: any) {
   if (ticking) return
   ticking = true
-  $.clock.every(140, () => update($, tick, n => n + 1))
+  $.clock.every(120, () => update($, tick, n => n + 1))
 }
 
-export const BAR_W = 56
-export const BAR_H = 6
-// The desktop footer's bar: a rounded track, the fill, and a highlight that runs along it now and then
-// (a slow pulse instead when little is left). Grey and still while there is no reading.
-export function barSvg(remaining: number, known: boolean): string {
-  const w = known && remaining > 0 ? Math.max(BAR_H, remaining * BAR_W) : 0
-  const urgent = remaining < URGENT
-  const c = hex(baseColor(remaining))
-  const move = urgent
-    ? '.f{animation:p 1.8s ease-in-out infinite}@keyframes p{50%{opacity:.45}}'
-    : '.g{animation:m 4s linear infinite}@keyframes m{0%{transform:translateX(-18px)}45%,100%{transform:translateX(58px)}}'
-  return (
-    `<svg xmlns="http://www.w3.org/2000/svg" width="${BAR_W}" height="${BAR_H}" viewBox="0 0 ${BAR_W} ${BAR_H}">` +
-    `<style>${move}@media (prefers-reduced-motion:reduce){.f,.g{animation:none}}</style>` +
-    `<defs><linearGradient id="s"><stop offset="0" stop-color="#fff" stop-opacity="0"/><stop offset=".5" stop-color="#fff" stop-opacity=".6"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></linearGradient>` +
-    `<clipPath id="c"><rect width="${w.toFixed(1)}" height="${BAR_H}" rx="3"/></clipPath></defs>` +
-    `<rect width="${BAR_W}" height="${BAR_H}" rx="3" fill="#808080" fill-opacity=".3"/>` +
-    (w > 0
-      ? `<g clip-path="url(#c)"><rect class="f" width="${BAR_W}" height="${BAR_H}" fill="${c}"/>${urgent ? '' : `<rect class="g" x="0" width="18" height="${BAR_H}" fill="url(#s)" transform="translate(-18 0)"/>`}</g>`
-      : '') +
-    `</svg>`
-  )
+// The desktop footer's bar: one thin unbroken line of text, since that slot draws no pictures. The colours of its
+// cells, left to right: a gradient fill whose last cell is lit only as far as the remainder reaches, a grey track,
+// and a comet with a fading tail that runs along the fill, rests a moment and starts over. When little is left the
+// whole fill breathes instead. With no reading the track is empty and still.
+export const LINE = '━'
+export const LINE_CELLS = 8
+const TRACK = [112, 112, 118] // readable on the light and the dark theme alike
+export function lineColors(remaining: number, known: boolean, t: number): string[] {
+  const fill = known && remaining > 0 ? Math.max(0.5, remaining * LINE_CELLS) : 0
+  const base = baseColor(remaining)
+  const breath = 0.5 + 0.5 * Math.sin(t / 2.4)
+  const head = ((t * 0.45) % (fill + 9)) - 1
+  return Array.from({ length: LINE_CELLS }, (_, i) => {
+    const lit = Math.max(0, Math.min(1, fill - i))
+    if (lit === 0) return hex(TRACK)
+    const grad = mix(mix(base, [0, 0, 0], 0.25), base, i / (LINE_CELLS - 1))
+    const behind = head - i // how far the comet's head has passed this cell
+    const comet = behind < -1 ? 0 : behind < 0 ? 1 + behind : Math.exp(-behind / 1.4)
+    const shown = remaining < URGENT ? mix(grad, TRACK, breath * 0.7) : mix(grad, [255, 255, 255], comet * 0.85)
+    return hex(mix(TRACK, shown, lit))
+  })
 }
 
 export const register: Register = on => {
@@ -258,7 +257,7 @@ export const register: Register = on => {
     const lim = v === 'week' ? s.week : s.five
     const known = lim != null
     const l = lim ?? { used: 0, resetsAt: null }
-    const { Box, Text, Button, Svg } = $.ui.resolve(e) as any
+    const { Box, Text, Button } = $.ui.resolve(e)
     const isOpen = await read($, open)
     const r = left(l.used)
     // the footer slot fits about four characters: "4:21" for hours left, "2д" for days left
@@ -266,16 +265,18 @@ export const register: Register = on => {
     const face = known ? shortLeft(l.resetsAt, now) : ''
     // the bar shows what is left, so the number does too: a full bar reads "100%", not "0%"
     const pct = known ? `${Math.round(r * 100)}%` : '—'
-    // the desktop animates the bar inside the picture itself, with no redraws; only the terminal needs ticks
-    if (!Svg) startTicks($)
-    const values = Svg
+    startTicks($)
+    const t = await read($, tick)
+    const values = e.surface === 'desktop'
       ? [
-          <Svg key="bar" source={barSvg(r, known)} alt={known ? `Осталось ${pct} лимита` : 'Лимит пока неизвестен'} width={BAR_W} height={BAR_H} />,
-          <Text key="pct" weight="semibold" tabular color={known && r < URGENT ? 'error' : 'text'}>{pct}</Text>,
-          face ? <Text key="face" tabular dimColor>{face}</Text> : null,
+          <Box key="bar" flexShrink={0}>
+            <Text>{lineColors(r, known, t).map((c, i) => <Text key={String(i)} color={c}>{LINE}</Text>)}</Text>
+          </Box>,
+          <Text key="pct" weight="semibold" tabular color={known ? hex(baseColor(r)) : undefined} dimColor={!known}>{pct}</Text>,
+          face ? <Text key="face" tabular color="text">{face}</Text> : null,
         ]
       : [
-          item(Box, Text, await read($, tick), v, r, pct, '', 5, 4, known),
+          item(Box, Text, t, v, r, pct, '', 5, 4, known),
           face ? <Text key="face" bold color={r < URGENT ? hex(baseColor(r)) : COLOUR.face}>{face}</Text> : null,
         ]
     return (

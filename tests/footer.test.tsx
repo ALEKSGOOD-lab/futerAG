@@ -1,5 +1,5 @@
 import { test, expect, mock } from 'claude-code/testing'
-import { addSample, barSvg, pace, paceText, ruNum, tips } from '../hooks/register'
+import { addSample, LINE, LINE_CELLS, lineColors, pace, paceText, ruNum, tips } from '../hooks/register'
 
 const NOW = Date.parse('2026-11-08T00:00:00Z')
 const SNAP = {
@@ -161,11 +161,27 @@ test('tips: at most two, the costliest first; none needed says so', () => {
   expect(tips(calm, { ...none, plugins: 60000 }, good, null)[0]).toContain('Плагины и навыки занимают 60 тыс.')
 })
 
-test('the desktop bar: as long as what is left, grey with no reading', () => {
-  expect(barSvg(0.5, true)).toContain('width="28.0"')
-  expect(barSvg(0.05, true)).toContain('#ef4444')
-  expect(barSvg(1, false)).not.toContain('clip-path')
-  expect(barSvg(0, true)).not.toContain('clip-path')
+test('the desktop bar: as long as what is left, moving, grey and still with no reading', () => {
+  const grey = lineColors(1, false, 0)
+  expect(new Set(grey).size).toBe(1)
+  expect(lineColors(1, false, 5)).toEqual(grey)
+  expect(lineColors(0, true, 3)).toEqual(grey)
+  expect(lineColors(0.5, true, 0).filter(c => c !== grey[0])).toHaveLength(LINE_CELLS / 2)
+  expect(lineColors(0.02, true, 0)[0]).not.toBe(grey[0]!) // a little left still shows
+  expect(lineColors(0.9, true, 2)).not.toEqual(lineColors(0.9, true, 5))
+  expect(lineColors(0.1, true, 2)).not.toEqual(lineColors(0.1, true, 5))
+})
+
+test('the footer draws text only: its slot on the desktop shows no pictures', async ($, on) => {
+  const clock = seed(on)
+  const ui = await $.ui.mount({ ...FOOTER, surface: 'desktop' })
+  expect(await ui.find({ type: 'Svg' } as any)).toBeUndefined()
+  const bar = async () => JSON.stringify((await ui.find({ key: 'bar' } as any)))
+  const before = await bar()
+  expect(before.split(LINE).length - 1).toBeGreaterThan(LINE_CELLS - 1)
+  await clock.advance(600)
+  expect(await bar()).not.toBe(before)
+  await ui.unmount()
 })
 
 test('numbers in words', () => {
