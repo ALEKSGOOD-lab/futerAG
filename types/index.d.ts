@@ -5,11 +5,14 @@ export type Snap = { tokens: number; window: number; percent: number; five: Limi
 export type Extras = { plugins: number; helpers: number; reread: number }
 // one reading of the 5-hour limit
 export type Sample = { t: number; used: number; resetsAt: string | null }
-// a turn of this chat: running or not, the 5-hour reading at its start, when it began or ended
-export type Turn = { busy: boolean; used: number | null; at: number }
+// a turn of this chat: running or not, the 5-hour reading at its start, when it began or ended, the chat's spend at its
+// start and what was asked (absent in what an earlier version stored)
+export type Turn = { busy: boolean; used: number | null; at: number; usd?: number; name?: string }
+// one answer and the limit's percent that went while it was written
+export type Cost = { name: string; percent: number; usd: number }
 
 declare module 'claude-code' {
   interface PluginState {
-    'footer-ag': { snap: Snap; tick: number; turn: Turn; view: View; minute: number; open: boolean; extras: Extras; samples: Sample[] }
+    'footer-ag': { snap: Snap; tick: number; turn: Turn; view: View; minute: number; open: boolean; extras: Extras; samples: Sample[]; openedAt: number; costs: Cost[]; squeezing: boolean }
   }
 }

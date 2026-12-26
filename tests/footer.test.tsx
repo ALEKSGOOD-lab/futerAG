@@ -1,5 +1,5 @@
 import { test, expect, mock } from 'claude-code/testing'
-import { addSample, barSvg, BEAT, headline, pace, paceText, paint, ruNum, scenes, spentScene, SWEEP, tips, wordsSvg } from '../hooks/register'
+import { addCost, addSample, barSvg, BEAT, chart, chartSvg, costOf, forecast, glow, headline, nameOf, pace, paceText, paint, ruNum, scenes, spentScene, squeezed, SWEEP, tips, wordsSvg } from '../hooks/register'
 
 const NOW = Date.parse('2026-11-08T00:00:00Z')
 const SNAP = {
@@ -168,11 +168,11 @@ test('pace in words', () => {
   expect(paceText(null, 'five', 100)).toBe('лимит исчерпан')
 })
 
-test('readings: one every two minutes, an hour of them', () => {
+test('readings: one every two minutes, five hours of them', () => {
   const s = (min: number) => ({ t: NOW + min * 60_000, used: 1, resetsAt: null })
   expect(addSample([s(0)], s(1))).toHaveLength(1)
   expect(addSample([s(0)], s(3))).toHaveLength(2)
-  expect(addSample([s(0), s(3)], s(62))).toHaveLength(2)
+  expect(addSample([s(0), s(3)], s(302))).toHaveLength(2)
 })
 
 test('tips: at most two, the costliest first; none needed says so', () => {
@@ -193,4 +193,70 @@ test('numbers in words', () => {
   expect(ruNum(184000)).toBe('184 тыс.')
   expect(ruNum(1000000)).toBe('1 млн')
   expect(ruNum(1500000)).toBe('1.5 млн')
+})
+
+test('the chart: this window only, the forecast ends at the reset or at zero', () => {
+  const lim = { used: 40, resetsAt: at(3) }
+  const list = [{ t: NOW - 6 * HOUR, used: 90, resetsAt: at(-3) }, { t: NOW - HOUR, used: 20, resetsAt: at(3) }]
+  const calm = chart(lim, pace(lim, 'five', NOW), list, NOW)!
+  expect(calm.points).toEqual([{ x: 0.2, y: 0.8 }, { x: 0.4, y: 0.6 }])
+  expect(calm.to?.x).toBe(1)
+  const fast = pace({ used: 90, resetsAt: at(3) }, 'five', NOW)
+  expect(chart({ used: 90, resetsAt: at(3) }, fast, [], NOW)!.to!.y).toBe(0)
+  expect(forecast({ used: 90, resetsAt: at(3) }, fast, NOW)).toContain('кончится в')
+  expect(chart({ used: 5, resetsAt: null }, null, [], NOW)).toBe(null)
+  // the line draws itself in only as the card opens
+  expect(chartSvg(calm.points, calm.to, 'success', true)).toContain('@keyframes draw')
+  expect(chartSvg(calm.points, calm.to, 'success', false)).not.toContain('@keyframes draw')
+  expect(chartSvg(calm.points, null, 'success', true)).not.toContain('NaN')
+})
+
+test('the costliest answers: named by the request, three at most', () => {
+  expect(nameOf('<system-reminder>x</system-reminder> Проверь  футер')).toBe('Проверь футер')
+  expect(nameOf('<task-notification>done</task-notification>')).toBe('продолжение работы')
+  expect(nameOf('Переделай карточку грамотно и классно, чтобы всё переливалось').length).toBeLessThan(50)
+  const t = { busy: true, used: 10, at: NOW, usd: 1, name: 'а' }
+  expect(costOf(t, { used: 16, resetsAt: null }, 3)).toEqual({ name: 'а', percent: 6, usd: 2 })
+  expect(costOf(t, { used: 2, resetsAt: null }, 3)?.percent).toBe(2) // a new window began meanwhile
+  expect(costOf({ busy: true, used: 10, at: NOW }, { used: 16, resetsAt: null }, 3)).toBe(null)
+  const c = (percent: number, usd = 0) => ({ name: 'x', percent, usd })
+  expect([c(0, 1), c(5), c(0, 3), c(2)].reduce(addCost, [] as any[])).toEqual([c(5), c(2), c(0, 3)])
+})
+
+test('near the end the words glow after the light, and rest again', () => {
+  expect(glow(SWEEP - 1)).toBe(0)
+  expect(glow(SWEEP + 400)).toBeGreaterThan(0.9)
+  expect(glow(BEAT - 1)).toBe(0)
+})
+
+test('a turn lands in the list, «Сжать чат» compacts between turns only', async ($, on) => {
+  const clock = mock.clock(on, { now: NOW })
+  let used = 14, compacted = 0
+  const toasts: string[] = []
+  on('state.get', (_: any, e: any, next: any) => (e.key === 'snap' ? { value: { value: { ...SNAP, five: { ...SNAP.five, used } }, version: 1 } } : next(e)))
+  on('turn.start', (_: any, e: any) => ({ turnId: e.turnId }))
+  on('turn.complete', (_: any, e: any) => ({ text: e.answer }))
+  on('ui.toast', (_: any, e: any) => { toasts.push(e.text); return { value: undefined } })
+  on('session.compact', () => { compacted++; return { skip: 'проверка' } }) // a test has no conversation to compact
+  on('ui.render', { component: 'SessionMode' }, ($: any, e: any) => { const { Text } = $.ui.resolve(e); return <Text>mode</Text> })
+  on('ui.render', { component: 'AbovePrompt' }, ($: any, e: any) => { const { Text } = $.ui.resolve(e); return <Text>band</Text> })
+  const footer = await $.ui.mount({ ...FOOTER, surface: 'desktop' })
+  const band = await $.ui.mount({ ...BAND, surface: 'desktop' } as any)
+  await footer.press({ key: 'footer-ag-info' } as any)
+  await $.turn.start({ text: 'Проверь футер', turnId: 'a' } as any)
+  await band.press({ key: 'footer-ag-squeeze' } as any)
+  expect(compacted).toBe(0)
+  expect(toasts[0]).toContain('дождись')
+  used = 20
+  await $.turn.complete({ answer: '', durationMs: 1, isAborted: false, turnId: 'a', reason: 'answer' } as any)
+  await clock.advance(100)
+  const list = JSON.stringify(await band.find({ key: 'eaters' } as any))
+  expect(list).toContain('Проверь футер')
+  expect(list).toContain('6%')
+  await band.press({ key: 'footer-ag-squeeze' } as any)
+  expect(compacted).toBe(1)
+  expect(toasts[1]).toBe('Чат не сжат: проверка')
+  expect(squeezed({ tokensBefore: 184000, tokensAfter: 30000 })).toBe('Чат сжат: было 184 тыс., стало 30 тыс.')
+  await footer.unmount()
+  await band.unmount()
 })

@@ -66,6 +66,18 @@ test('one toast per level, none repeated, a new window starts over', async ($, o
   expect(toasts).toHaveLength(3)
 })
 
+test('the limit ran out: one notification is booked for just after the reset', async ($, on) => {
+  seed(on)
+  const booked: any[] = []
+  on('ui.notify', (_: any, e: any) => { booked.push(e); return { value: { isSent: true, channel: 'client' } } })
+  await $.session.measure(measure(90) as any)
+  expect(booked).toHaveLength(0)
+  await $.session.measure(measure(100) as any)
+  await $.session.measure(measure(100, '2026-11-09T16:02:00Z') as any)
+  expect(booked).toHaveLength(1)
+  expect(booked[0].at).toBe(Date.parse(RESET) + 60_000)
+})
+
 test('no reading: grey bar and a dash, never a full green bar', async ($, on) => {
   seed(on)
   const ui = await $.ui.mount({ ...FOOTER, surface: 'desktop' } as any)

@@ -1,6 +1,6 @@
 import { atom, read, update } from 'claude-code'
 import type { Register } from 'claude-code'
-import type { Extras, Limit, Sample, Snap, Turn, View } from '../types'
+import type { Cost, Extras, Limit, Sample, Snap, Turn, View } from '../types'
 
 const snap = atom({ plugin: 'footer-ag', key: 'snap' } as const, { tokens: 0, window: 0, percent: 0, five: null, week: null } as Snap)
 const view = atom({ plugin: 'footer-ag', key: 'view' } as const, 'five' as View)
@@ -12,13 +12,24 @@ const turn = atom({ plugin: 'footer-ag', key: 'turn' } as const, { busy: false, 
 // the details card above the prompt: opened and closed by the footer's button
 const open = atom({ plugin: 'footer-ag', key: 'open' } as const, false)
 
+// when the card was last opened: its chart draws itself in only then, not at every new reading
+const openedAt = atom({ plugin: 'footer-ag', key: 'openedAt' } as const, 0)
+// this chat's costliest answers, the costliest first
+const costs = atom({ plugin: 'footer-ag', key: 'costs' } as const, [] as Cost[])
+// the chat is being compacted from the card's button
+const squeezing = atom({ plugin: 'footer-ag', key: 'squeezing' } as const, false)
+
 // what the card's third column and the tips need beyond the snap: read when the card opens
 const extras = atom({ plugin: 'footer-ag', key: 'extras' } as const, { plugins: 0, helpers: 0, reread: 0 } as Extras)
-// limit readings of the last hour, from every chat: how fast the limit is going right now
+// readings of the 5-hour limit since its window began, from every chat: the chart, and how fast the limit goes now
 const samples = atom({ plugin: 'footer-ag', key: 'samples' } as const, [] as Sample[])
 
 // The card opens at once and the figures that take a moment to count follow it.
 async function setOpen($: any, to: boolean) {
+  if (to) {
+    const now = await $.clock.now()
+    await update($, openedAt, () => now)
+  }
   await update($, open, () => to)
   if (to) await loadExtras($)
 }
@@ -51,6 +62,14 @@ export function hex(c: number[]): string {
 export const BEAT = 5000
 export const SWEEP = 1700
 const FRAME = 100
+// near the end of the limit the words also glow twice after the light, so it is seen without opening the card
+export const PULSE = 1600
+export const isLow = (s: Snap, view: View) => {
+  const main = view === 'week' ? s.week : s.five
+  return main !== null && levelColor(left(main.used)) === 'error'
+}
+export const glow = (sinceBeat: number) =>
+  sinceBeat < SWEEP || sinceBeat > SWEEP + PULSE ? 0 : Math.sin(((sinceBeat - SWEEP) / PULSE) * 2 * Math.PI) ** 2
 
 // `strong` is what the eye should catch, `weak` stays grey until the light passes over it
 export type Scene = { strong: string; weak: string; tone: Tone; strongFirst: boolean }
@@ -73,16 +92,17 @@ export function scenes(s: Snap, view: View, now: number, five: Pace | null, week
   return out
 }
 
+const costTone = (percent: number): Tone => (percent >= 10 ? 'error' : percent >= 4 ? 'warning' : 'success')
 // what the last turn cost, for two beats after it
 export function spentScene(t: Turn, s: Snap, now: number): Scene | null {
   if (t.busy || t.used === null || !s.five || now - t.at > 2 * BEAT) return null
   const cost = Math.round(s.five.used - t.used)
-  return cost >= 1 ? { strong: `${cost}%`, weak: 'ответ съел', tone: cost >= 10 ? 'error' : cost >= 4 ? 'warning' : 'success', strongFirst: false } : null
+  return cost >= 1 ? { strong: `${cost}%`, weak: 'ответ съел', tone: costTone(cost), strongFirst: false } : null
 }
 
 // The letters with their colours. `p` is how far the light has run, 0 to 1. When the words have just changed, the
 // ones it has not reached yet stay faint, so the new words come out from under it.
-export function paint(scene: Scene, p: number, isNew: boolean): { ch: string; color: string; bold: boolean }[] {
+export function paint(scene: Scene, p: number, isNew: boolean, shine = 0): { ch: string; color: string; bold: boolean }[] {
   const parts = scene.strongFirst ? [[scene.strong, true], [scene.weak, false]] : [[scene.weak, false], [scene.strong, true]]
   const chars = (parts.filter(x => x[0]) as [string, boolean][]).flatMap(([text, bold], i) =>
     [...(i ? '\u00a0\u00a0' : '') + text.replace(/ /g, '\u00a0')].map((ch, at, all) => ({ ch, bold, along: at / Math.max(1, all.length - 1) })))
@@ -91,7 +111,7 @@ export function paint(scene: Scene, p: number, isNew: boolean): { ch: string; co
   return chars.map(({ ch, bold, along }, i) => {
     const hue = mix(a, b, along * 0.6)
     const light = Math.exp(-(((i - head) / 1.9) ** 2))
-    const rest = bold ? hue : QUIET
+    const rest = mix(bold ? hue : QUIET, mix(b, WHITE, 0.45), shine * 0.8)
     const lit = mix(rest, mix(b, WHITE, 0.3), light * 0.85)
     const shown = isNew ? 1 / (1 + Math.exp((i - head) * 2)) : 1
     return { ch, bold, color: hex(mix(mix(QUIET, rest, 0.15), lit, Math.max(shown, light))) }
@@ -103,7 +123,7 @@ function startFrames($: any) {
   let resting = false
   $.clock.every(FRAME, async () => {
     const now = await $.clock.now()
-    const inSweep = now % BEAT <= SWEEP
+    const inSweep = now % BEAT <= SWEEP + (isLow(await read($, snap), await read($, view)) ? PULSE : 0)
     const n = Math.floor(now / BEAT)
     // one more frame after the light has passed, so the words settle on their own colours
     if (!inSweep && resting && n === beat && !(await read($, turn)).busy) return
@@ -184,6 +204,7 @@ export const register: Register = on => {
     if (saved === 'five' || saved === 'week') await update($, view, () => saved)
     await $.command.register({ name: 'limit', description: 'Лимиты: /limit 5ч или /limit неделя — что показывает полоска (без аргумента — переключить)' })
     await update($, samples, () => (Array.isArray(past) ? past : []))
+    await update($, squeezing, () => false)
     $.clock.every(60_000, () => update($, minute, n => n + 1))
     startFrames($)
     return result
@@ -196,6 +217,8 @@ export const register: Register = on => {
     await warn($, 'five', fresh.five)
     await warn($, 'week', fresh.week)
     await remember($, fresh)
+    await bookReturn($, 'five', fresh.five)
+    await bookReturn($, 'week', fresh.week)
     if (await read($, open)) await loadExtras($)
     await update($, snap, old => ({ ...fresh, five: fresh.five ?? old.five, week: fresh.week ?? old.week }))
     return next(e)
@@ -205,13 +228,17 @@ export const register: Register = on => {
     if (e.agentId) return next(e) // a helper's run, not this chat's own
     const s = await read($, snap)
     const now = await $.clock.now()
-    await update($, turn, () => ({ busy: true, used: s.five?.used ?? null, at: now }))
+    const usd = await spentUsd($)
+    await update($, turn, () => ({ busy: true, used: s.five?.used ?? null, at: now, usd, name: nameOf(e.text) }))
     return next(e)
   })
   on('turn.complete', async ($, e, next) => {
     if (e.agentId) return next(e)
     const now = await $.clock.now()
-    await update($, turn, t => ({ ...t, busy: false, at: now }))
+    const t = await read($, turn)
+    await update($, turn, () => ({ ...t, busy: false, at: now }))
+    const cost = costOf(t, (await read($, snap)).five, await spentUsd($))
+    if (cost) await update($, costs, list => addCost(list, cost))
     return next(e)
   })
 
@@ -239,7 +266,7 @@ export const register: Register = on => {
       <Box flexDirection="row" flexGrow={1} justifyContent="space-between" gap={2}>
         <Button key="footer-ag-info" plain label={label} onPress={() => setOpen($, !isOpen)}>
           {known
-            ? paint(scene, p, isNew).map((c, i) => <Text key={String(i)} color={c.color} weight={c.bold ? 'semibold' : undefined} tabular>{c.ch}</Text>)
+            ? paint(scene, p, isNew, scene.tone === 'error' && isLow(s, v) ? glow(now % BEAT) : 0).map((c, i) => <Text key={String(i)} color={c.color} weight={c.bold ? 'semibold' : undefined} tabular>{c.ch}</Text>)
             : <Text key="none" dimColor>—</Text>}
           <Text key="arrow" dimColor>{`\u00a0\u00a0${isOpen ? '▾' : '▴'}`}</Text>
         </Button>
@@ -267,9 +294,9 @@ export const register: Register = on => {
 const HOUR = 3_600_000
 const SPAN = { five: 5 * HOUR, week: 7 * 24 * HOUR }
 
-// Readings kept: the last hour, at most one every two minutes, shared by every chat through $.store.
+// Readings kept: five hours of them, at most one every two minutes, shared by every chat through $.store.
 export function addSample(list: Sample[], s: Sample): Sample[] {
-  const kept = list.filter(x => s.t - x.t <= HOUR && x.t <= s.t)
+  const kept = list.filter(x => s.t - x.t <= SPAN.five && x.t <= s.t)
   const last = kept[kept.length - 1]
   if (last && s.t - last.t < 120_000) return kept
   return [...kept, s]
@@ -352,13 +379,125 @@ export function tips(s: Snap, x: Extras, five: Pace | null, week: Pace | null): 
   const out: string[] = []
   if (five && !five.ok) out.push('Снизь усилие или возьми модель полегче: так лимит дотянет до сброса.')
   else if (week && !week.ok) out.push('Сильную модель оставь для сложных задач: так неделя дотянет до сброса.')
-  if (s.percent >= 80) out.push('Чат почти заполнен. Сожми его командой /compact или начни новый.')
+  if (s.percent >= 80) out.push('Чат почти заполнен. Сожми его или начни новый.')
   else if (x.reread >= 100_000) out.push('После перерыва следующий ответ обойдётся дороже. Новую задачу лучше начать в новом чате.')
   else if (s.tokens >= 150_000) out.push('Чат длинный, каждый шаг стоит дороже. Новую задачу начни в новом чате.')
   if (x.helpers >= 0.4) out.push(`Помощники съели ${Math.round(x.helpers * 100)}% расхода этого чата. Зови их только на большие задачи.`)
-  if (x.plugins >= 25_000) out.push(`Плагины и навыки берут ${ruNum(x.plugins)} токенов в каждом чате. Отключи ненужные.`)
+  if (x.plugins >= 25_000) out.push(`Плагины и навыки берут ${ruNum(x.plugins)} в каждом чате. Отключи ненужные.`)
   if (!out.length && (five || week)) out.push('Расход в норме.')
   return out.slice(0, 2)
+}
+
+// ---- the costliest answers ----
+
+async function spentUsd($: any): Promise<number> {
+  try {
+    return (await $.session.usage()).cost?.usd ?? 0
+  } catch {
+    return 0
+  }
+}
+// The first words of what was asked. Text the app itself puts in tags is no part of it.
+export function nameOf(text: string): string {
+  const plain = text.replace(/<([a-z][\w-]*)[^>]*>[\s\S]*?<\/\1>/gi, ' ').replace(/\s+/g, ' ').trim()
+  if (!plain) return 'продолжение работы'
+  if (plain.length <= 48) return plain
+  const cut = plain.slice(0, 48)
+  return cut.slice(0, cut.lastIndexOf(' ') > 24 ? cut.lastIndexOf(' ') : 48).replace(/[\s.,:;!?–-]+$/, '') + '…'
+}
+// The limit's percent that went during the turn. When a new window began meanwhile, what it holds so far.
+export function costOf(t: Turn, five: Limit | null, usd: number): Cost | null {
+  if (!t.name || t.used === null || !five) return null
+  return { name: t.name, percent: Math.round(five.used >= t.used ? five.used - t.used : five.used), usd: Math.max(0, usd - (t.usd ?? 0)) }
+}
+export function addCost(list: Cost[], c: Cost): Cost[] {
+  return [...list, c].sort((a, b) => b.percent - a.percent || b.usd - a.usd).slice(0, 3)
+}
+
+// ---- the chart of the 5-hour window ----
+
+export type Point = { x: number; y: number } // both 0 to 1: the window's time, the limit's rest
+export function chart(lim: Limit, pc: Pace | null, list: Sample[], nowMs: number): { points: Point[]; to: Point | null } | null {
+  const end = Date.parse(lim.resetsAt ?? '')
+  if (isNaN(end) || end <= nowMs) return null
+  const start = end - SPAN.five
+  const now = Math.floor(nowMs / 60_000) * 60_000 // the same picture for a whole minute
+  const x = (t: number) => Math.max(0, Math.min(1, (t - start) / SPAN.five))
+  const points = list
+    .filter(s => s.t >= start && s.t < now && sameWindow(s.resetsAt, lim.resetsAt))
+    .map(s => ({ x: x(s.t), y: left(s.used) }))
+  points.push({ x: x(now), y: left(lim.used) })
+  if (!pc || lim.used >= 100) return { points, to: null }
+  return { points, to: pc.ok ? { x: 1, y: left(lim.used + (pc.rate * (end - now)) / HOUR) } : { x: x(now + pc.lastsMs), y: 0 } }
+}
+export function forecast(lim: Limit, pc: Pace | null, now: number): string {
+  if (lim.used >= 100) return `вернётся в ${resetText(lim.resetsAt, false)}`
+  if (!pc) return 'прогноз чуть позже'
+  if (!pc.ok) return `кончится в ${resetText(new Date(now + pc.lastsMs).toISOString(), false)}`
+  return `к сбросу останется ${Math.round(100 * left(lim.used + (pc.rate * (Date.parse(lim.resetsAt!) - now)) / HOUR))}%`
+}
+// Solid: readings. Dots: before the first of them. Dashes: where it goes at this pace.
+export function chartSvg(points: Point[], to: Point | null, tone: Tone, intro: boolean): string {
+  const W = 420, H = 50
+  const at = (p: Point) => `${(6 + p.x * (W - 12)).toFixed(1)} ${(6 + (1 - p.y) * (H - 12)).toFixed(1)}`
+  const [a, b] = HUES[tone].map(hex)
+  const first = points[0]!, last = points[points.length - 1]!
+  const line = 'M' + points.map(at).join('L')
+  const [lx, ly] = at(last).split(' ')
+  const end = to && to.y <= 0 ? hex(HUES.error[0]) : b
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}"><style>` +
+    (intro ? `@keyframes draw{from{stroke-dashoffset:100}}@keyframes in{from{opacity:0}}.l{animation:draw 1.1s cubic-bezier(.4,0,.2,1) backwards}.d{animation:in .5s .9s backwards}` : '') +
+    `@keyframes flow{to{stroke-dashoffset:-16}}.w{animation:flow 1.6s linear infinite}` +
+    `@keyframes ring{from{transform:scale(1);opacity:.55}70%,to{transform:scale(2.6);opacity:0}}.p{transform-origin:${lx}px ${ly}px;animation:ring 2.4s ease-out infinite}` +
+    `@media (prefers-reduced-motion:reduce){.r,.p{display:none}}${STILL}</style>` +
+    `<defs><linearGradient id="g" gradientUnits="userSpaceOnUse" x1="0" x2="${lx}" y1="0" y2="0"><stop offset="0" stop-color="${a}"/><stop offset="1" stop-color="${b}"/></linearGradient>` +
+    `<linearGradient id="s" gradientUnits="userSpaceOnUse" x1="0" x2="70" y1="0" y2="0"><stop offset="0" stop-color="#fff" stop-opacity="0"/><stop offset=".5" stop-color="#fff" stop-opacity=".8"/><stop offset="1" stop-color="#fff" stop-opacity="0"/>` +
+    `<animateTransform attributeName="gradientTransform" type="translate" values="-80 0;${lx} 0;${lx} 0" keyTimes="0;.6;1" dur="4.5s" repeatCount="indefinite"/></linearGradient>` +
+    `<linearGradient id="f" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="${b}" stop-opacity=".28"/><stop offset="1" stop-color="${b}" stop-opacity="0"/></linearGradient></defs>` +
+    `<path d="M6 ${H - 6}H${W - 6}" stroke="#808080" stroke-opacity=".35"/>` +
+    (first.x > 0.01 ? `<path d="M${at({ x: 0, y: 1 })}L${at(first)}" fill="none" stroke="#808080" stroke-opacity=".7" stroke-width="1.5" stroke-dasharray="1 5" stroke-linecap="round"/>` : '') +
+    (points.length > 1 ? `<path class="d" d="${line}V${H - 6}H${at(first).split(' ')[0]}Z" fill="url(#f)"/>` +
+      `<path class="l" d="${line}" pathLength="100" stroke-dasharray="100" fill="none" stroke="url(#g)" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"/>` +
+      `<path class="r" d="${line}" fill="none" stroke="url(#s)" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"/>` : '') +
+    (to ? `<g class="d"><path class="w" d="M${at(last)}L${at(to)}" fill="none" stroke="${end}" stroke-opacity=".8" stroke-width="2" stroke-dasharray="4 4"/>` +
+      `<circle cx="${at(to).split(' ')[0]}" cy="${at(to).split(' ')[1]}" r="3" fill="${end}"/></g>` : '') +
+    `<g class="d"><circle class="p" cx="${lx}" cy="${ly}" r="4" fill="${b}"/><circle cx="${lx}" cy="${ly}" r="4" fill="${b}"/></g></svg>`
+}
+
+// ---- the card's button and the notice that the limit is back ----
+
+export const isLong = (s: Snap) => s.percent >= 50 || s.tokens >= 150_000
+export function squeezed(done: { skip?: string; tokensBefore?: number; tokensAfter?: number }): string {
+  if (done.skip) return `Чат не сжат: ${done.skip}`
+  return done.tokensBefore && done.tokensAfter ? `Чат сжат: было ${ruNum(done.tokensBefore)}, стало ${ruNum(done.tokensAfter)}` : 'Чат сжат'
+}
+async function squeeze($: any) {
+  if (await read($, squeezing)) return
+  if ((await read($, turn)).busy) return void $.ui.toast('Сначала дождись конца ответа, потом нажми ещё раз')
+  await update($, squeezing, () => true)
+  try {
+    $.ui.toast(squeezed(await $.session.compact()))
+  } catch {
+    $.ui.toast('Не получилось сжать чат. Дождись конца ответа и попробуй ещё раз')
+  }
+  await update($, squeezing, () => false)
+}
+
+// The limit has run out: the app is handed a notification for a minute after the reset, once per window for all chats.
+async function bookReturn($: any, kind: View, lim: Limit | null) {
+  const end = Date.parse(lim?.resetsAt ?? '')
+  if (!lim || lim.used < 99 || isNaN(end)) return
+  const at = end + 60_000
+  const wait = at - (await $.clock.now())
+  if (wait <= 0 || wait > 7 * 24 * HOUR) return
+  const key = kind === 'five' ? 'back-five' : 'back-week'
+  if (sameWindow(((await $.store.get(key)) as string | undefined) ?? null, lim.resetsAt)) return
+  try {
+    const sent = await $.ui.notify(kind === 'five' ? 'Лимит на 5 часов снова полный, можно работать.' : 'Недельный лимит снова полный, можно работать.', { title: 'Лимит вернулся', key, at })
+    if (sent.isSent) await $.store.set(key, lim.resetsAt)
+  } catch {
+    // no way to notify here: the footer still shows the time
+  }
 }
 
 // ---- the card ----
@@ -408,12 +547,16 @@ export function barSvg(rest: number, delay = 0): string {
 }
 
 // The details card above the prompt: a headline, three columns (5 hours, week, this chat) with the one that matters
-// now lit up, then up to two tips. In a narrow window the columns stack.
+// now lit up, then the window's chart beside this chat's costliest
+// answers, then up to two tips. In a narrow window the columns stack.
 async function drawCard($: any, e: any) {
   if (!(await read($, open))) return null
   const s = await read($, snap)
   const x = await read($, extras)
   const list = await read($, samples)
+  const top = await read($, costs)
+  const busy = await read($, squeezing)
+  const since = await read($, openedAt)
   await read($, minute)
   const now = await $.clock.now()
   const { Box, Text, Button, Svg: Picture } = $.ui.resolve(e) as any
@@ -461,6 +604,29 @@ async function drawCard($: any, e: any) {
     ])
   }
 
+  const plot = s.five && Svg ? chart(s.five, five, list, now) : null
+  const part = (key: string, width: string, children: any) =>
+    <Box key={key} flexDirection="column" width={narrow ? '100%' : width} flexShrink={1} gap={Svg ? 0.3 : 0} paddingX={1.2}>{children}</Box>
+  const row = (key: string, a: any, b: any) =>
+    <Box key={key} flexDirection="row" justifyContent="space-between" gap={2}>{a}{b}</Box>
+  const history = plot && s.five
+    ? part('history', '62%', [
+        row('h', note('a', 'Как уходит лимит'), note('b', forecast(s.five, five, now), five && !five.ok ? 'error' : undefined)),
+        <Svg key="chart" alt={`Остаток лимита за 5 часов, ${forecast(s.five, five, now)}`} source={chartSvg(plot.points, plot.to, levelColor(left(s.five.used)), now - since < 1500)} />,
+        row('t', note('a', resetText(new Date(Date.parse(s.five.resetsAt!) - SPAN.five).toISOString(), false)), note('b', `сброс ${resetText(s.five.resetsAt, false)}`)),
+      ])
+    : null
+  const eaters = part('eaters', history ? '38%' : '100%', [
+    note('h', 'Дороже всего в этом чате'),
+    <Box key="list" flexDirection="column">
+      {top.length
+        ? top.map((c, i) => row(String(i),
+            <Text key="n" size="footnote" wrap="truncate">{c.name}</Text>,
+            <Box key="p" flexShrink={0}><Text size="footnote" weight="semibold" tabular color={hex(HUES[costTone(c.percent)][0])}>{c.percent >= 1 ? `${c.percent}%` : '<1%'}</Text></Box>))
+        : note('none', 'Появится после следующего ответа.')}
+    </Box>,
+  ])
+
   return (
     <Box key="footer-ag-card" flexDirection="column" gap={1} width="100%">
       <Box key="head" paddingX={1.2}>{words('t', head.text, head.tone, 19, 480, 0)}</Box>
@@ -474,11 +640,15 @@ async function drawCard($: any, e: any) {
             ])
           : null}
       </Box>
+      <Box key="more" flexDirection={narrow ? 'column' : 'row'} gap={1}>{history}{eaters}</Box>
       <Box key="foot" flexDirection="row" justifyContent="space-between" alignItems="flex-end" gap={2} paddingX={1.2}>
         <Box key="tips" flexDirection="column" flexShrink={1}>
           {tips(s, x, five, week).map((t, i) => <Text key={String(i)}>{t}</Text>)}
         </Box>
-        <Button key="footer-ag-close" label="Скрыть" onPress={() => setOpen($, false)} />
+        <Box key="buttons" flexDirection="row" flexShrink={0} gap={1}>
+          {isLong(s) || busy ? <Button key="footer-ag-squeeze" label={busy ? 'Сжимаю…' : 'Сжать чат'} variant={s.percent >= 80 ? 'primary' : undefined} onPress={() => squeeze($)} /> : null}
+          <Button key="footer-ag-close" label="Скрыть" onPress={() => setOpen($, false)} />
+        </Box>
       </Box>
     </Box>
   )

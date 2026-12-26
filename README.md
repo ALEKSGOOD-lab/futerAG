@@ -4,8 +4,10 @@ Usage limits for Claude Code: a small button in the footer next to the model pic
 
 - Footer: one button of words that change with the situation: the percent **left** and the time until reset (`88%  1:47`), now and then the other limit and this chat, for a moment the cost of the last answer, and when something is running out, that (`хватит на 17 мин`, `сожми чат`). A soft light runs over the letters every few seconds, without a rest while Claude works. Green, orange below 40%, red below 15%.
 - A press opens a card above the prompt: a headline for the whole picture and three columns, the 5-hour limit, the weekly limit and this chat, with the one that matters now lit up. The headline, figures and bars are pictures that move by themselves; under Reduce Motion they stand still. In a narrow window the columns stack. Another press or «Скрыть» closes it.
+- Below the columns: a chart of the 5-hour window (solid: readings, dashes: where it goes at this pace) and this chat's three costliest answers, each with the percent of the 5-hour limit that went while it was written. Other chats running at the same time count into that percent. Requests' first words stay in this chat's own state and are sent nowhere.
+- «Сжать чат» appears in a long chat and compacts it, as `/compact` does. Near the end of the limit the footer's words also glow after the light.
 - Tips: up to two lines on what eats the limit now (pace, a long chat, a cold cache after a break, helpers, plugins) and what to do about it. All figures are Claude Code's own, some of them estimates; counting them sends nothing and spends nothing.
-- Notifications: a toast when a limit passes 50%, 80% and 95% used, once per level and window, not repeated in every open chat.
+- Notifications: a toast when a limit passes 50%, 80% and 95% used, once per level and window, not repeated in every open chat. When a limit runs out, one more is booked for a minute after its reset; the app has to stay running for it.
 - `/limit` switches the button between the 5-hour and the weekly limit (`/limit 5ч`, `/limit неделя`).
 
 Based on pulse-bar by german-98 (IT-SKP marketplace).
