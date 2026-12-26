@@ -1,6 +1,6 @@
 import { atom, read, update } from 'claude-code'
 import type { Register } from 'claude-code'
-import type { Limit, Snap, View } from '../types'
+import type { Extras, Limit, Sample, Snap, View } from '../types'
 
 const snap = atom({ plugin: 'footer-ag', key: 'snap' } as const, { tokens: 0, window: 0, percent: 0, five: null, week: null } as Snap)
 const view = atom({ plugin: 'footer-ag', key: 'view' } as const, 'five' as View)
@@ -11,12 +11,18 @@ const open = atom({ plugin: 'footer-ag', key: 'open' } as const, false)
 // how far the card has unfolded, 0 (gone) to 1 (fully open): animated on open and close
 const reveal = atom({ plugin: 'footer-ag', key: 'reveal' } as const, 0)
 
+// what the card's third column and the tips need beyond the snap: read when the card opens
+const extras = atom({ plugin: 'footer-ag', key: 'extras' } as const, { plugins: 0, helpers: 0, reread: 0 } as Extras)
+// limit readings of the last hour, from every chat: how fast the limit is going right now
+const samples = atom({ plugin: 'footer-ag', key: 'samples' } as const, [] as Sample[])
+
 const FRAME_MS = 30
 const OPEN_STEP = 0.07 // ~15 frames, under half a second
 const CLOSE_STEP = 0.14 // ~7 frames: folding away is quicker
 // $.clock.every hands back a timer: cancel() ends it
 let anim: { cancel: () => void } | undefined
 async function setOpen($: any, to: boolean) {
+  if (to) await loadExtras($)
   await update($, open, () => to)
   anim?.cancel()
   const timer: { cancel: () => void } = $.clock.every(FRAME_MS, () => {
@@ -32,26 +38,14 @@ async function setOpen($: any, to: boolean) {
   anim = timer
 }
 
-// one place for the card's and footer's colours
+// the terminal footer's colours; everything else uses theme keys, so it follows the light and dark themes
 const COLOUR = {
-  bg: [30, 30, 30], // the dark background the card fades in from
-  text: '#e5e5e5', // main text in the card
-  muted: '#8b8b8b', // labels and secondary text
-  reset: '#22e5f0', // the reset countdown
+  muted: '#8b8b8b', // the dash while there is no reading
   face: '#5eead4', // the short time next to the footer bar
-  context: '#c4b5fd', // the "this chat" block
   unknown: '#3a3a40', // the bar's track while there is no reading yet
 }
 // below this share of the limit left, the bar and percent start to pulse
 const URGENT = 0.15
-
-// a colour faded toward the band's dark background, for the card fading in
-const BG = COLOUR.bg
-export function fade(color: string, p: number): string {
-  const rgb = [1, 3, 5].map(i => parseInt(color.slice(i, i + 2), 16))
-  const t = p * (2 - p) // ease out
-  return hex(mix(BG, rgb, t))
-}
 
 const CELL = '▃'
 // remaining fraction -> color: red (low) -> orange -> green (plenty)
@@ -191,6 +185,37 @@ export function hsl(h: number, sat: number, l: number): number[] {
   return [0, 8, 4].map(n => 255 * (l - a * Math.max(-1, Math.min(k(n) - 3, 9 - k(n), 1))))
 }
 
+let ticking = false
+function startTicks($: any) {
+  if (ticking) return
+  ticking = true
+  $.clock.every(140, () => update($, tick, n => n + 1))
+}
+
+export const BAR_W = 56
+export const BAR_H = 6
+// The desktop footer's bar: a rounded track, the fill, and a highlight that runs along it now and then
+// (a slow pulse instead when little is left). Grey and still while there is no reading.
+export function barSvg(remaining: number, known: boolean): string {
+  const w = known && remaining > 0 ? Math.max(BAR_H, remaining * BAR_W) : 0
+  const urgent = remaining < URGENT
+  const c = hex(baseColor(remaining))
+  const move = urgent
+    ? '.f{animation:p 1.8s ease-in-out infinite}@keyframes p{50%{opacity:.45}}'
+    : '.g{animation:m 4s linear infinite}@keyframes m{0%{transform:translateX(-18px)}45%,100%{transform:translateX(58px)}}'
+  return (
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${BAR_W}" height="${BAR_H}" viewBox="0 0 ${BAR_W} ${BAR_H}">` +
+    `<style>${move}@media (prefers-reduced-motion:reduce){.f,.g{animation:none}}</style>` +
+    `<defs><linearGradient id="s"><stop offset="0" stop-color="#fff" stop-opacity="0"/><stop offset=".5" stop-color="#fff" stop-opacity=".6"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></linearGradient>` +
+    `<clipPath id="c"><rect width="${w.toFixed(1)}" height="${BAR_H}" rx="3"/></clipPath></defs>` +
+    `<rect width="${BAR_W}" height="${BAR_H}" rx="3" fill="#808080" fill-opacity=".3"/>` +
+    (w > 0
+      ? `<g clip-path="url(#c)"><rect class="f" width="${BAR_W}" height="${BAR_H}" fill="${c}"/>${urgent ? '' : `<rect class="g" x="0" width="18" height="${BAR_H}" fill="url(#s)" transform="translate(-18 0)"/>`}</g>`
+      : '') +
+    `</svg>`
+  )
+}
+
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     const result = await next(e)
@@ -203,10 +228,11 @@ export const register: Register = on => {
     // ~7 fps: enough for a smooth shimmer, cheap to redraw
     $.ui.status(undefined)
     await $.ui.close({ id: 'footer-ag' })
+    const past = await $.store.get('samples')
     const saved = await $.store.get('view')
     if (saved === 'five' || saved === 'week') await update($, view, () => saved)
     await $.command.register({ name: 'limit', description: 'Лимиты: /limit 5ч или /limit неделя — что показывает полоска (без аргумента — переключить)' })
-    $.clock.every(140, () => update($, tick, n => n + 1))
+    await update($, samples, () => (Array.isArray(past) ? past : []))
     $.clock.every(60_000, () => update($, minute, n => n + 1))
     return result
   })
@@ -217,6 +243,8 @@ export const register: Register = on => {
     if (fresh.week) await $.store.set('week', fresh.week)
     await warn($, 'five', fresh.five)
     await warn($, 'week', fresh.week)
+    await remember($, fresh)
+    if (await read($, open)) await loadExtras($)
     await update($, snap, old => ({ ...fresh, five: fresh.five ?? old.five, week: fresh.week ?? old.week }))
     return next(e)
   })
@@ -230,8 +258,7 @@ export const register: Register = on => {
     const lim = v === 'week' ? s.week : s.five
     const known = lim != null
     const l = lim ?? { used: 0, resetsAt: null }
-    const t = await read($, tick)
-    const { Box, Text, Button } = $.ui.resolve(e)
+    const { Box, Text, Button, Svg } = $.ui.resolve(e) as any
     const isOpen = await read($, open)
     const r = left(l.used)
     // the footer slot fits about four characters: "4:21" for hours left, "2д" for days left
@@ -239,14 +266,23 @@ export const register: Register = on => {
     const face = known ? shortLeft(l.resetsAt, now) : ''
     // the bar shows what is left, so the number does too: a full bar reads "100%", not "0%"
     const pct = known ? `${Math.round(r * 100)}%` : '—'
+    // the desktop animates the bar inside the picture itself, with no redraws; only the terminal needs ticks
+    if (!Svg) startTicks($)
+    const values = Svg
+      ? [
+          <Svg key="bar" source={barSvg(r, known)} alt={known ? `Осталось ${pct} лимита` : 'Лимит пока неизвестен'} width={BAR_W} height={BAR_H} />,
+          <Text key="pct" weight="semibold" tabular color={known && r < URGENT ? 'error' : 'text'}>{pct}</Text>,
+          face ? <Text key="face" tabular dimColor>{face}</Text> : null,
+        ]
+      : [
+          item(Box, Text, await read($, tick), v, r, pct, '', 5, 4, known),
+          face ? <Text key="face" bold color={r < URGENT ? hex(baseColor(r)) : COLOUR.face}>{face}</Text> : null,
+        ]
     return (
       <Box flexDirection="row" flexGrow={1} justifyContent="space-between" gap={2}>
         <Box flexDirection="row" gap={1} flexShrink={0}>
           {/* only the live values: nothing more fits, and the details live in the card above the prompt */}
-          <Box key="footer-ag-values" flexDirection="row" gap={1}>
-            {item(Box, Text, t, v, r, pct, '', 5, 4, known)}
-            {face ? <Text bold color={r < URGENT ? hex(baseColor(r)) : COLOUR.face}>{face}</Text> : null}
-          </Box>
+          <Box key="footer-ag-values" flexDirection="row" alignItems="center" gap={1}>{values}</Box>
           {/* a click works in the footer; hover cannot open anything from here on the desktop */}
           <Button key="footer-ag-info" plain label={isOpen ? ' ✕ ' : ' ⓘ '} onPress={() => setOpen($, !isOpen)} />
         </Box>
@@ -269,79 +305,188 @@ export const register: Register = on => {
   })
 }
 
-// The details card above the prompt: drawn while it unfolds, is open, or folds away. Text only, no bar.
-// Opening: eased; each row slides in from the left and brightens out of the background, one after another.
+// ---- how fast the limits go ----
+
+const HOUR = 3_600_000
+const SPAN = { five: 5 * HOUR, week: 7 * 24 * HOUR }
+
+// Readings kept: the last hour, at most one every two minutes, shared by every chat through $.store.
+export function addSample(list: Sample[], s: Sample): Sample[] {
+  const kept = list.filter(x => s.t - x.t <= HOUR && x.t <= s.t)
+  const last = kept[kept.length - 1]
+  if (last && s.t - last.t < 120_000) return kept
+  return [...kept, s]
+}
+async function remember($: any, s: Snap) {
+  if (!s.five) return
+  const now = await $.clock.now()
+  const past = await $.store.get('samples')
+  const next = addSample(Array.isArray(past) ? past : [], { t: now, used: s.five.used, resetsAt: s.five.resetsAt })
+  await $.store.set('samples', next)
+  await update($, samples, () => next)
+}
+
+export type Pace = {
+  rate: number // percent of the limit per hour
+  allowed: number // the fastest rate that still lasts until the reset
+  lastsMs: number // how long the rest lasts at `rate`
+  ok: boolean // lasts until the reset
+}
+// The 5-hour limit: the last hour's speed when readings cover ten minutes of it, else the average since the
+// window began. The week: always the average. Null while it is too early to tell.
+export function pace(lim: Limit | null, kind: View, now: number, list: Sample[] = []): Pace | null {
+  const end = Date.parse(lim?.resetsAt ?? '')
+  if (!lim || isNaN(end) || end <= now) return null
+  const since = now - (end - SPAN[kind])
+  let rate: number | null = null
+  if (kind === 'five') {
+    const first = list.find(x => now - x.t <= HOUR && sameWindow(x.resetsAt, lim.resetsAt) && x.used <= lim.used)
+    if (first && now - first.t >= 10 * 60_000) rate = ((lim.used - first.used) / (now - first.t)) * HOUR
+  }
+  if (rate === null) {
+    if (since < (kind === 'five' ? 15 * 60_000 : 6 * HOUR)) return null
+    rate = (lim.used / since) * HOUR
+  }
+  const rest = Math.max(0, 100 - lim.used)
+  const lastsMs = rate > 0 ? (rest / rate) * HOUR : Infinity
+  return { rate, allowed: (rest / (end - now)) * HOUR, lastsMs, ok: lastsMs >= end - now }
+}
+
+// "темп 12% в час, можно до 20%", or when it runs out first: "кончится через 1 ч 13 мин"
+export function paceText(p: Pace | null, kind: View, used: number): string {
+  if (used >= 100) return 'лимит исчерпан'
+  if (!p) return 'темп пока не ясен'
+  const k = kind === 'five' ? 1 : 24
+  const unit = kind === 'five' ? 'в час' : 'в день'
+  const rate = Math.round(p.rate * k)
+  if (!p.ok) return `темп ${rate}% ${unit}, кончится через ${spell(p.lastsMs)}`
+  const allowed = Math.floor(p.allowed * k)
+  return `темп ${rate < 1 ? 'меньше 1' : rate}% ${unit}, ${allowed >= 100 ? 'хватит до сброса' : `можно до ${allowed}%`}`
+}
+const spell = (ms: number) => longLeft(new Date(ms).toISOString(), 0)
+
+// ---- what eats the limit, and what to do about it ----
+
+const PLUGIN_ROWS = ['mcp_tools', 'mcp_instructions', 'skills', 'custom_agents', 'memory_files']
+async function loadExtras($: any) {
+  const x: Extras = { plugins: 0, helpers: 0, reread: 0 }
+  try {
+    // "summary" is counted locally: it sends nothing and spends nothing
+    const u = await $.session.usage({ breakdown: 'summary' })
+    for (const row of u.context.breakdown?.categories ?? []) {
+      if (row.kind === 'used' && PLUGIN_ROWS.includes(row.id)) x.plugins += row.tokens
+    }
+    const cache = u.promptCache
+    if (cache && !cache.isWarm) x.reread = cache.recacheTokens ?? 0
+    const total = u.cost?.usd ?? 0
+    if (total >= 0.5) {
+      let helpers = 0
+      for (const a of await $.agent.list()) helpers += a.cost?.usd ?? 0
+      x.helpers = Math.min(1, helpers / total)
+    }
+  } catch {
+    // no figures here: the card shows what it has, with fewer tips
+  }
+  await update($, extras, () => x)
+}
+
+// At most two, the costliest problem first; nothing to fix, one line that says so.
+export function tips(s: Snap, x: Extras, five: Pace | null, week: Pace | null): string[] {
+  const out: string[] = []
+  if (five && !five.ok) out.push('Лимит на 5 часов кончится раньше сброса. Снизь усилие или возьми модель полегче.')
+  else if (week && !week.ok) out.push('Недельный лимит кончится раньше сброса. Сильную модель оставь для сложных задач.')
+  if (s.percent >= 80) out.push('Чат почти заполнен. Сожми его командой /compact или начни новый.')
+  else if (x.reread >= 100_000) out.push(`Был долгий перерыв: следующий ответ заново прочитает ${ruNum(x.reread)} токенов и обойдётся дороже.`)
+  else if (s.tokens >= 150_000) out.push(`Чат длинный: Claude перечитывает ${ruNum(s.tokens)} токенов на каждом шаге. Новую задачу начни в новом чате.`)
+  if (x.helpers >= 0.4) out.push(`Помощники съели ${Math.round(x.helpers * 100)}% расхода этого чата. Зови их только на большие задачи.`)
+  if (x.plugins >= 25_000) out.push(`Плагины и навыки занимают ${ruNum(x.plugins)} токенов в каждом чате. Отключи ненужные.`)
+  if (!out.length && (five || week)) out.push('Расход в норме.')
+  return out.slice(0, 2)
+}
+
+// The details card above the prompt: three columns (limit, week, this chat) and up to two tips under them.
+// Opening: the rows come in one after another and the bars grow to their length; closing runs it backwards.
 const easeOut = (x: number) => 1 - (1 - x) ** 3
 async function drawCard($: any, e: any) {
   const p = await read($, reveal)
   if (p <= 0) return null
   const s = await read($, snap)
+  const x = await read($, extras)
+  const list = await read($, samples)
   await read($, minute)
   const now = await $.clock.now()
   const { Box, Text, Button } = $.ui.resolve(e)
+  const terminal = e.surface === 'terminal'
   const q = easeOut(p)
-  // row i's own progress 0..1: rows start 0.18 apart and each takes 0.46 of the way
-  const at = (i: number) => Math.max(0, Math.min(1, (q - i * 0.18) / 0.46))
-  const row = (i: number, key: string, body: any) => {
-    const a = at(i)
-    if (a <= 0) return null
-    return <Box key={key} flexDirection="row" marginLeft={Math.round((1 - easeOut(a)) * 4)}>{body(a)}</Box>
-  }
-  const GREY = COLOUR.muted
+  const at = (i: number) => Math.max(0, Math.min(1, (q - i * 0.14) / 0.44))
+  const row = (i: number, body: any) => (at(i) > 0 ? body : null)
 
-  const limit = (key: string, name: string, lim: Limit | null, weekly: boolean) => {
-    if (!lim) {
-      return (
-        <Box key={key} flexDirection="column">
-          {row(0, 'h', (a: number) => <Text bold color={fade(COLOUR.text, a)}>{name}</Text>)}
-          {row(1, 'n', (a: number) => <Text color={fade(GREY, a)}>пока нет данных</Text>)}
+  // `mark`: where the bar would end if the limit went evenly until its reset
+  const bar = (rest: number, color: string, mark: number | null) => (
+    <Box key="bar" position="relative" width="100%" height={terminal ? 1 : 0.6} flexDirection="column" justifyContent="center">
+      <Box width="100%" height={terminal ? 1 : 0.3} backgroundColor={terminal ? 'userMessageBackground' : 'promptBorder'}>
+        <Box width={`${Math.round(rest * easeOut(at(1)))}%`} height="100%" backgroundColor={color} />
+      </Box>
+      {mark !== null && at(1) === 1 ? (
+        <Box key="mark" position="absolute" top={0} left={0} width={`${mark}%`} height="100%" flexDirection="row" justifyContent="flex-end">
+          <Box width={terminal ? 1 : 0.25} height="100%" backgroundColor="text" />
         </Box>
-      )
-    }
-    const used = Math.round(lim.used)
-    const c = hex(baseColor(left(lim.used)))
+      ) : null}
+    </Box>
+  )
+  const block = (key: string, name: string, value: string, middle: any, lines: any[]) => (
+    <Box key={key} flexDirection="column" width={narrow ? '100%' : '33%'} gap={terminal ? 0 : 0.35}>
+      {row(0, (
+        <Box key="h" flexDirection="row" justifyContent="space-between" gap={1}>
+          <Text weight="semibold">{name}</Text>
+          <Text weight="semibold" tabular>{value}</Text>
+        </Box>
+      ))}
+      {row(1, middle)}
+      {lines.map((l, i) => row(2 + i, l))}
+    </Box>
+  )
+  const note = (key: string, text: string, color?: string) =>
+    color ? <Text key={key} size="footnote" color={color}>{text}</Text> : <Text key={key} size="footnote" dimColor>{text}</Text>
+
+  const limit = (kind: View, name: string, lim: Limit | null, pc: Pace | null) => {
+    if (!lim) return block(kind, name, '—', bar(0, 'text', null), [note('n', 'данные появятся после первого ответа')])
+    const rest = Math.max(0, 100 - Math.round(lim.used))
+    const end = Date.parse(lim.resetsAt ?? '')
+    const mark = isNaN(end) ? null : Math.round(Math.max(0, Math.min(1, (end - now) / SPAN[kind])) * 100)
+    const when = resetText(lim.resetsAt, kind === 'week')
     const until = longLeft(lim.resetsAt, now)
-    const when = resetText(lim.resetsAt, weekly)
-    return (
-      <Box key={key} flexDirection="column">
-        {row(0, 'h', (a: number) => <Text bold color={fade(c, a)}>{name}</Text>)}
-        {row(1, 'u', (a: number) => [
-          <Text key="1" color={fade(GREY, a)}>{'потрачено '}</Text>,
-          <Text key="2" bold color={fade(c, a)}>{`${used}%`}</Text>,
-          <Text key="3" color={fade(GREY, a)}>{'   осталось '}</Text>,
-          <Text key="4" bold color={fade(COLOUR.text, a)}>{`${100 - used}%`}</Text>,
-        ])}
-        {until
-          ? row(2, 'r', (a: number) => [
-              <Text key="1" color={fade(GREY, a)}>{'сбросится через '}</Text>,
-              <Text key="2" bold color={fade(COLOUR.reset, a)}>{until}</Text>,
-              when ? <Text key="3" color={fade(GREY, a)}>{weekly ? `   ${when}` : `   в ${when}`}</Text> : null,
+    const bad = lim.used >= 100 || (pc !== null && !pc.ok)
+    return block(kind, name, `осталось ${rest}%`, bar(rest, hex(baseColor(left(lim.used))), mark), [
+      note('p', paceText(pc, kind, lim.used), bad ? 'error' : undefined),
+      until ? note('r', `сброс через ${until}, ${when}`) : null,
+    ])
+  }
+
+  const five = pace(s.five, 'five', now, list)
+  const week = pace(s.week, 'week', now)
+  const narrow = (e.props?.bodyColumns ?? 100) < 100
+  const free = Math.max(0, 100 - Math.round(s.percent))
+  return (
+    <Box key="footer-ag-card" flexDirection="column" gap={1} paddingX={1}>
+      <Box key="columns" flexDirection={narrow ? 'column' : 'row'} gap={narrow ? 1 : 3}>
+        {limit('five', '5 часов', s.five, five)}
+        {limit('week', 'Неделя', s.week, week)}
+        {s.window > 0
+          ? block('chat', 'Этот чат', `свободно ${free}%`, bar(free, hex(baseColor(free / 100)), null), [
+              note('t', `занято ${ruNum(s.tokens)} из ${ruNum(s.window)} токенов`),
+              x.plugins > 0 ? note('p', `из них плагины и навыки ${ruNum(x.plugins)}`) : null,
             ])
           : null}
       </Box>
-    )
-  }
-
-  // three columns need about 100 columns; in a narrower window they stack instead of wrapping mid-line
-  const narrow = (e.props?.bodyColumns ?? 100) < 100
-  return (
-    <Box key="footer-ag-card" flexDirection="column" gap={1} paddingX={1}>
-      <Box flexDirection={narrow ? 'column' : 'row'} gap={narrow ? 1 : 6}>
-        {limit('five', '5-часовой лимит', s.five, false)}
-        {limit('week', 'Недельный лимит', s.week, true)}
-        {s.window > 0 ? (
-          <Box key="ctx" flexDirection="column">
-            {row(0, 'h', (a: number) => <Text bold color={fade(COLOUR.context, a)}>Этот чат</Text>)}
-            {row(1, 'u', (a: number) => [
-              <Text key="1" color={fade(GREY, a)}>{'занято '}</Text>,
-              <Text key="2" bold color={fade(COLOUR.context, a)}>{`${Math.round(s.percent)}%`}</Text>,
-              <Text key="3" color={fade(GREY, a)}>{' памяти'}</Text>,
-            ])}
-            {row(2, 't', (a: number) => <Text color={fade(GREY, a)}>{`${ruNum(s.tokens)} из ${ruNum(s.window)} токенов`}</Text>)}
+      {row(4, (
+        <Box key="foot" flexDirection="row" justifyContent="space-between" alignItems="flex-end" gap={2}>
+          <Box key="tips" flexDirection="column" flexShrink={1}>
+            {tips(s, x, five, week).map((t, i) => <Text key={String(i)}>{t}</Text>)}
           </Box>
-        ) : null}
-      </Box>
-      {at(3) > 0 ? <Button key="footer-ag-close" label="Скрыть" onPress={() => setOpen($, false)} /> : null}
+          <Button key="footer-ag-close" label="Скрыть" onPress={() => setOpen($, false)} />
+        </Box>
+      ))}
     </Box>
   )
 }
