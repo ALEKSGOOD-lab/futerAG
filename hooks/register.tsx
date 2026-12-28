@@ -1,6 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { Register } from 'claude-code'
 import type { ChatSpend, Days, Limit, Page, Sample, Snap, Turn, View } from '../types'
+import { withPrompt } from './compact-prompt'
 
 const snap = atom({ plugin: 'footer-ag', key: 'snap' } as const, { tokens: 0, window: 0, percent: 0, five: null, week: null } as Snap)
 const view = atom({ plugin: 'footer-ag', key: 'view' } as const, 'five' as View)
@@ -296,6 +297,9 @@ export const register: Register = on => {
     if (e.props.hasSurvey) return next(e)
     return (await drawCard($, e)) ?? next(e)
   })
+
+  // every compaction of this chat gets the long prompt: the button, a typed `/compact`, the engine's own, one made ahead
+  on('session.compact', async ($, e, next) => (e.agentId ? next(e) : next({ ...e, instructions: withPrompt(e.instructions) })))
 
   on('command.run', { command: 'limit' }, async ($, e) => {
     const next = pickView(e.args, await read($, view))
