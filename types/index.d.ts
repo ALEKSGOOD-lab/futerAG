@@ -7,8 +7,8 @@ export type Sample = { t: number; used: number; resetsAt: string | null }
 export type Turn = { busy: boolean; used: number | null; at: number }
 // one chat's spend in the 5-hour window that ends at `resetsAt`, and on the day `date`
 export type ChatSpend = { name: string; at: number; resetsAt: string | null; usd: number; date: string; today: number; isOwn?: boolean }
-// percent of the weekly limit by day ("2026-12-27"), and the reading they are counted up to
-export type Days = { last: Limit | null; days: Record<string, number> }
+// percent of the weekly limit by day ("2026-12-27"), and the reading they are counted up to, with its time
+export type Days = { last: (Limit & { at?: number }) | null; days: Record<string, number> }
 // the tab the card's lower part shows, and since when
 export type Page = { id: 'chart' | 'days' | 'chats'; at: number }
 

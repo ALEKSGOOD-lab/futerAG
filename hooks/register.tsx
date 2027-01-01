@@ -67,6 +67,8 @@ export const SWEEP = 1700
 const FRAME = 100
 // near the end of the limit the words also glow twice after the light, so it is seen without opening the card
 export const PULSE = 1600
+// a reading whose window has ended since means the limit is full again: no need to wait for the next answer
+export const live = (s: Snap, now: number): Snap => ({ ...s, five: restore(s.five, now), week: restore(s.week, now) })
 export const isLow = (s: Snap, view: View) => {
   const main = view === 'week' ? s.week : s.five
   return main !== null && levelColor(left(main.used)) === 'error'
@@ -83,11 +85,20 @@ export function scenes(s: Snap, view: View, now: number, five: Pace | null, week
   const pct = (l: Limit) => `${Math.round(left(l.used) * 100)}%`
   const until = shortLeft(main.resetsAt, now)
   const own: Scene = { strong: pct(main), weak: until, tone: levelColor(left(main.used)), strongFirst: true }
+  const gone = (name: string, l: Limit): Scene[] => {
+    const back = shortLeft(l.resetsAt, now)
+    return [{ strong: name, weak: back && `до сброса ${back}`, tone: 'error', strongFirst: true }]
+  }
+  // either limit at its end stops the work, whichever one is shown
+  if (main.used >= 100) return gone('лимит кончился', main)
+  if (other && other.used >= 100) return gone(view === 'week' ? '5 часов кончились' : 'неделя кончилась', other)
   // something is wrong: it takes most of the time
-  if (main.used >= 100) return [{ strong: 'лимит всё', weak: until && `ещё ${until}`, tone: 'error', strongFirst: true }]
-  const pc = view === 'week' ? week : five
-  if (pc && !pc.ok) return [own, ...Array(2).fill({ strong: spell(pc.lastsMs), weak: 'хватит на', tone: 'error', strongFirst: false })]
-  if (s.percent >= 80) return [own, ...Array(2).fill({ strong: 'сожми чат', weak: `${Math.round(100 - s.percent)}%`, tone: 'warning', strongFirst: true })]
+  const [pc, otherPc] = view === 'week' ? [week, five] : [five, week]
+  const alarms: Scene[] = []
+  if (pc?.alarm) alarms.push(...Array(2).fill({ strong: spell(pc.lastsMs), weak: 'хватит на', tone: 'error', strongFirst: false }))
+  if (otherPc?.alarm) alarms.push({ strong: spell(otherPc.lastsMs), weak: view === 'week' ? '5 часов: хватит на' : 'недели хватит на', tone: 'warning', strongFirst: false })
+  if (s.percent >= 80) alarms.push(...Array(2).fill({ strong: 'сожми чат', weak: `${Math.round(100 - s.percent)}%`, tone: 'warning', strongFirst: true }))
+  if (alarms.length) return [own, ...alarms]
   // all is well: mostly the limit, now and then the rest
   const out = [own, { ...own, weak: 'осталось', strongFirst: false }]
   if (other) out.push({ strong: pct(other), weak: view === 'week' ? '5 часов' : 'неделя', tone: levelColor(left(other.used)), strongFirst: false }, own, own)
@@ -126,7 +137,7 @@ function startFrames($: any) {
   let resting = false
   $.clock.every(FRAME, async () => {
     const now = await $.clock.now()
-    const inSweep = now % BEAT <= SWEEP + (isLow(await read($, snap), await read($, view)) ? PULSE : 0)
+    const inSweep = now % BEAT <= SWEEP + (isLow(live(await read($, snap), now), await read($, view)) ? PULSE : 0)
     const n = Math.floor(now / BEAT)
     // one more frame after the light has passed, so the words settle on their own colours
     if (!inSweep && resting && n === beat && !(await read($, turn)).busy) return
@@ -172,18 +183,6 @@ export function longLeft(iso: string | null, nowMs: number): string {
   return `${m} мин`
 }
 
-// time left until the reset, in full: "5ч 20м", "2д 3ч", "45м"
-export function untilText(iso: string | null, nowMs: number): string {
-  const end = Date.parse(iso ?? '')
-  if (isNaN(end)) return ''
-  const mins = Math.max(0, Math.round((end - nowMs) / 60000))
-  const d = Math.floor(mins / 1440)
-  const h = Math.floor((mins % 1440) / 60)
-  const m = mins % 60
-  if (d > 0) return `${d}д ${h}ч`
-  if (h > 0) return `${h}ч ${m}м`
-  return `${m}м`
-}
 // numbers the way people say them: "184 тыс.", "1 млн", "1.5 млн"
 export function ruNum(n: number): string {
   if (n >= 1e6) return `${Number.isInteger(n / 1e6) ? n / 1e6 : (n / 1e6).toFixed(1)} млн`
@@ -246,8 +245,8 @@ export const register: Register = on => {
 
   on('turn.start', async ($, e, next) => {
     if (e.agentId) return next(e) // a helper's run, not this chat's own
-    const s = await read($, snap)
     const now = await $.clock.now()
+    const s = live(await read($, snap), now)
     await update($, turn, () => ({ busy: true, used: s.five?.used ?? null, at: now }))
     if (!(await read($, title))) await update($, title, () => nameOf(e.text))
     return next(e)
@@ -263,13 +262,13 @@ export const register: Register = on => {
   // pictures. So the whole reading is one button of coloured letters. A press opens the card, another closes it.
   on('ui.render', { component: 'SessionMode' }, async ($, e, next) => {
     const modes = await next(e)
-    const s = await read($, snap)
+    const now = await $.clock.now()
+    const s = live(await read($, snap), now)
     const v = await read($, view)
     const t = await read($, turn)
     const isOpen = await read($, open)
     const list = await read($, samples)
     await read($, tick)
-    const now = await $.clock.now()
     const { Box, Text, Button } = $.ui.resolve(e)
     const all = scenes(s, v, now, pace(s.five, 'five', now, list), pace(s.week, 'week', now))
     const beat = Math.floor(now / BEAT)
@@ -335,7 +334,10 @@ export type Pace = {
   allowed: number // the fastest rate that still lasts until the reset
   lastsMs: number // how long the rest lasts at `rate`
   ok: boolean // lasts until the reset
+  alarm: boolean // does not, and it is time to say so
 }
+// With more left than this the speed so far says little: a quick start would raise a false alarm.
+const ALARM_FROM = 50
 // The 5-hour limit: the last hour's speed when readings cover ten minutes of it, else the average since the
 // window began. The week: always the average. Null while it is too early to tell.
 export function pace(lim: Limit | null, kind: View, now: number, list: Sample[] = []): Pace | null {
@@ -353,7 +355,8 @@ export function pace(lim: Limit | null, kind: View, now: number, list: Sample[] 
   }
   const rest = Math.max(0, 100 - lim.used)
   const lastsMs = rate > 0 ? (rest / rate) * HOUR : Infinity
-  return { rate, allowed: (rest / (end - now)) * HOUR, lastsMs, ok: lastsMs >= end - now }
+  const ok = lastsMs >= end - now
+  return { rate, allowed: (rest / (end - now)) * HOUR, lastsMs, ok, alarm: !ok && lim.used >= ALARM_FROM }
 }
 
 // "темп 12% в час, можно до 20%", or, when it runs out before the reset, "кончится через 1 ч 13 мин"
@@ -422,20 +425,30 @@ export function shares(list: ChatSpend[], resetsAt: string | null): { name: stri
   return now.slice(0, 3).map(c => ({ name: c.name, percent: Math.round((c.usd / all) * 100), isOwn: !!c.isOwn }))
 }
 
-// How many percent of the weekly limit went on each day, by the difference between readings.
+// How many percent of the weekly limit went on each day, by the difference between readings. What was spent between
+// two readings on different days (on another computer, or while this one was off) is spread evenly over that time:
+// nobody knows when exactly it went, but it was not all today.
 export function addDay(old: Days, week: Limit, now: number): Days {
-  const date = dateKey(now)
-  const spent = !old.last ? 0 : sameWindow(old.last.resetsAt, week.resetsAt) ? Math.max(0, week.used - old.last.used) : week.used
-  const kept = Object.entries(old.days).filter(([d]) => d > dateKey(now - 7 * 24 * HOUR))
-  return { last: week, days: { ...Object.fromEntries(kept), [date]: (old.days[date] ?? 0) + spent } }
+  const same = old.last !== null && sameWindow(old.last.resetsAt, week.resetsAt)
+  const spent = !old.last ? 0 : same ? Math.max(0, week.used - old.last.used) : week.used
+  const began = same ? NaN : Date.parse(week.resetsAt ?? '') - SPAN.week
+  const from = Math.max(old.last?.at ?? now, now - SPAN.week, isNaN(began) ? 0 : began)
+  const days: Record<string, number> = { ...old.days, [dateKey(now)]: old.days[dateKey(now)] ?? 0 }
+  if (from >= now) days[dateKey(now)]! += spent
+  for (let t = from; t < now;) {
+    const next = Math.min(now, new Date(t).setHours(24, 0, 0, 0))
+    days[dateKey(t)] = (days[dateKey(t)] ?? 0) + (spent * (next - t)) / (now - from)
+    t = next
+  }
+  const kept = Object.entries(days).filter(([d]) => d > dateKey(now - SPAN.week))
+  return { last: { ...week, at: now }, days: Object.fromEntries(kept) }
 }
 async function noteDay($: any, week: Limit | null) {
   if (!week) return
   const now = await $.clock.now()
   const old = ((await $.store.get('days')) as Days | undefined) ?? { last: null, days: {} }
-  const same = old.last && old.last.used === week.used && sameWindow(old.last.resetsAt, week.resetsAt) && dateKey(now) in old.days
-  const next = same ? old : addDay(old, week, now)
-  if (!same) await $.store.set('days', next)
+  const next = addDay(old, week, now)
+  await $.store.set('days', next)
   await update($, days, () => next)
 }
 // What today may take so that the week lasts evenly until its reset.
@@ -485,7 +498,7 @@ export function chart(lim: Limit, pc: Pace | null, list: Sample[], nowMs: number
 export function forecast(lim: Limit, pc: Pace | null, now: number): string {
   if (lim.used >= 100) return `вернётся в ${resetText(lim.resetsAt, false)}`
   if (!pc) return 'прогноз чуть позже'
-  if (!pc.ok) return `кончится в ${resetText(new Date(now + pc.lastsMs).toISOString(), false)}`
+  if (!pc.ok) return `${pc.alarm ? '' : 'при таком темпе '}кончится в ${resetText(new Date(now + pc.lastsMs).toISOString(), false)}`
   return `к сбросу останется ${Math.round(100 * left(lim.used + (pc.rate * (Date.parse(lim.resetsAt!) - now)) / HOUR))}%`
 }
 // Solid: readings. Dots: before the first of them. Dashes: where it goes at this pace.
@@ -567,8 +580,8 @@ export function headline(s: Snap, now: number, five: Pace | null, week: Pace | n
   if (!s.five && !s.week) return { text: 'Жду первые данные', tone: 'success', focus: null }
   if (s.five && s.five.used >= 100) return { text: `Лимит кончился, вернётся через ${longLeft(s.five.resetsAt, now)}`, tone: 'error', focus: 'five' }
   if (s.week && s.week.used >= 100) return { text: `Неделя кончилась, вернётся через ${longLeft(s.week.resetsAt, now)}`, tone: 'error', focus: 'week' }
-  if (five && !five.ok) return { text: `Притормози: лимита хватит на ${spell(five.lastsMs)}`, tone: 'error', focus: 'five' }
-  if (week && !week.ok) return { text: `Береги неделю: хватит на ${spell(week.lastsMs)}`, tone: 'warning', focus: 'week' }
+  if (five?.alarm) return { text: `Притормози: лимита хватит на ${spell(five.lastsMs)}`, tone: 'error', focus: 'five' }
+  if (week?.alarm) return { text: `Береги неделю: хватит на ${spell(week.lastsMs)}`, tone: 'warning', focus: 'week' }
   if (s.percent >= 80) return { text: 'Чат почти полный, пора его сжать', tone: 'warning', focus: 'chat' }
   // all is well: the light goes to what is closest to its end
   const rest: [Head['focus'], number][] = [['five', s.five ? 100 - s.five.used : 101], ['week', s.week ? 100 - s.week.used : 101], ['chat', s.window > 0 ? 100 - s.percent : 101]]
@@ -610,14 +623,14 @@ export function barSvg(rest: number, delay = 0, W = 240): string {
 // part with tabs: the chart, the days, the chats.
 async function drawCard($: any, e: any) {
   if (!(await read($, open))) return null
-  const s = await read($, snap)
+  const now = await $.clock.now()
+  const s = live(await read($, snap), now)
   const list = await read($, samples)
   const busy = await read($, squeezing)
   const cur = await read($, page)
   const everyone = await read($, chats)
   const calendar = await read($, days)
   await read($, minute)
-  const now = await $.clock.now()
   const { Box, Text, Button, Svg: Picture } = $.ui.resolve(e) as any
   const Svg = e.surface === 'terminal' ? undefined : Picture // the terminal draws no pictures
   const columns = e.props?.bodyColumns ?? 100
@@ -659,7 +672,7 @@ async function drawCard($: any, e: any) {
   const limit = (kind: View, order: number, name: string, lim: Limit | null, pc: Pace | null) => {
     if (!lim) return block(kind, order, name, null, note('n', 'после первого ответа'))
     const until = longLeft(lim.resetsAt, now)
-    const bad = lim.used < 100 && pc !== null && !pc.ok
+    const bad = lim.used < 100 && pc !== null && pc.alarm
     return block(kind, order, name, Math.max(0, 100 - Math.round(lim.used)),
       bad ? note('p', narrow ? `ещё ${spell(pc!.lastsMs)}` : paceText(pc, kind, lim.used), 'error') : note('r', until ? (narrow ? until : `сброс через ${until}`) : 'лимит полный'))
   }
@@ -734,7 +747,7 @@ async function drawCard($: any, e: any) {
           <Box key="names" flexDirection="row" flexShrink={0} gap={2}>
             {tabs.map(to => tab(to, TABS[to]))}
           </Box>
-          {aside && !narrow ? note('f', aside, id === 'chart' && five && !five.ok ? 'error' : undefined) : null}
+          {aside && !narrow ? note('f', aside, id === 'chart' && five?.alarm ? 'error' : undefined) : null}
         </Box>
         <Box key="page" flexDirection="column" height={Svg ? 2.6 : undefined} overflow="hidden">{body()}</Box>
       </Box>
@@ -788,7 +801,7 @@ async function warn($: any, kind: View, lim: Limit | null) {
 }
 
 // A saved reading whose window already reset means the limit is back to zero.
-export function restore(saved: Limit | undefined, nowMs: number): Limit | null {
+export function restore(saved: Limit | null | undefined, nowMs: number): Limit | null {
   if (!saved) return null
   return saved.resetsAt && Date.parse(saved.resetsAt) <= nowMs ? { used: 0, resetsAt: null } : saved
 }
