@@ -1,5 +1,5 @@
 import { test, expect, mock } from 'claude-code/testing'
-import { addDay, addSample, addSpend, barSvg, BEAT, chart, chartSvg, dateKey, dayNorm, daysSvg, forecast, glow, headline, nameOf, pace, paceText, paint, ruNum, scenes, shares, spentScene, squeezed, SWEEP, wordsSvg } from '../hooks/register'
+import { addDay, addSample, addSpend, barSvg, BEAT, chart, chartSvg, dateKey, dayNorm, daysSvg, forecast, glow, headline, live, nameOf, pace, paceText, paint, ruNum, scenes, shares, spentScene, squeezed, SWEEP, wordsSvg } from '../hooks/register'
 
 const NOW = Date.parse('2026-11-08T00:00:00Z')
 const SNAP = {
@@ -14,10 +14,10 @@ const BAND = { plugin: 'footer-ag', component: 'AbovePrompt', props: { hasSurvey
 const HINT = { plugin: 'footer-ag', component: 'PromptHint', props: { isDraft: false, isWorking: false, hint: '? for shortcuts' } } as const
 
 // stands for the engine and the person's earlier sessions: a clock the test moves, a stored reading, the engine's drawings
-function seed(on: any) {
+function seed(on: any, snap: any = SNAP) {
   const clock = mock.clock(on, { now: NOW })
   on('state.get', (_: any, e: any, next: any) =>
-    e.key === 'snap' ? { value: { value: SNAP, version: 1 } } : next(e),
+    e.key === 'snap' ? { value: { value: snap, version: 1 } } : next(e),
   )
   on('ui.render', { component: 'SessionMode' }, ($: any, e: any) => {
     const { Text } = $.ui.resolve(e)
@@ -89,7 +89,7 @@ test('the footer says what matters now', () => {
   expect(words(SNAP)).toEqual(['86% 3:55', 'осталось 86%', 'неделя 93%', '86% 3:55', '86% 3:55', 'чат 82%'])
   const fast = pace({ used: 90, resetsAt: at(3) }, 'five', NOW)
   expect(words({ ...SNAP, five: { used: 90, resetsAt: at(3) } }, fast)).toEqual(['10% 3:00', 'хватит на 13 мин', 'хватит на 13 мин'])
-  expect(words({ ...SNAP, five: { used: 100, resetsAt: at(1) } })).toEqual(['лимит всё ещё 1:00'])
+  expect(words({ ...SNAP, five: { used: 100, resetsAt: at(1) } })).toEqual(['лимит кончился до сброса 1:00'])
   expect(words({ ...SNAP, percent: 84 })[1]).toBe('сожми чат 16%')
   expect(words({ ...SNAP, five: null })).toEqual(['—'])
 })
@@ -142,6 +142,66 @@ test('the card yields the band to a survey', async ($, on) => {
 
 const HOUR = 3_600_000
 const at = (h: number) => new Date(NOW + h * HOUR).toISOString()
+
+test('a limit whose reset has passed is full again, without waiting for an answer', async ($, on) => {
+  const spent = { ...SNAP, five: { used: 100, resetsAt: at(-0.1) } }
+  expect(live(spent, NOW).five).toEqual({ used: 0, resetsAt: null })
+  expect(live(spent, NOW).week).toEqual(SNAP.week)
+  expect(live(SNAP, NOW)).toEqual(SNAP)
+  seed(on, spent)
+  const footer = await $.ui.mount({ ...FOOTER, surface: 'terminal' })
+  const band = await $.ui.mount({ ...BAND, surface: 'terminal' } as any)
+  expect((await footer.find({ key: 'footer-ag-info' }))?.text).toContain('100%')
+  await footer.press({ key: 'footer-ag-info' } as any)
+  const card = JSON.stringify(await band.find({ key: 'footer-ag-card' }))
+  expect(card).toContain('лимит полный')
+  expect(card).not.toContain('Лимит кончился')
+  await footer.unmount()
+  await band.unmount()
+})
+
+test('no alarm while more than half of the limit is left', () => {
+  // 12% in the first 27 minutes: too fast to last, too early to shout
+  const lim = { used: 12, resetsAt: at(4.55) }
+  const early = pace(lim, 'five', NOW)!
+  expect([early.ok, early.alarm]).toEqual([false, false])
+  const s = { ...SNAP, five: lim }
+  expect(scenes(s, 'five', NOW, early, null).some(x => x.tone === 'error')).toBe(false)
+  expect(forecast(lim, early, NOW)).toContain('при таком темпе кончится в')
+  expect(headline(s, NOW, early, null).text).toBe('Всё спокойно, лимита хватает')
+  expect(pace({ used: 50, resetsAt: at(3) }, 'five', NOW)!.alarm).toBe(true)
+  expect(pace({ used: 20, resetsAt: at(144) }, 'week', NOW)!.alarm).toBe(false)
+})
+
+test('the footer also warns about the limit it does not show', () => {
+  const text = (s: any, view: any, five: any, week: any) => scenes(s, view, NOW, five, week).map(x => (x.strongFirst ? [x.strong, x.weak] : [x.weak, x.strong]).filter(Boolean).join(' '))
+  const week = { used: 69, resetsAt: at(72) }
+  const pw = pace(week, 'week', NOW)
+  expect(text({ ...SNAP, week }, 'five', null, pw)).toEqual(['86% 3:55', 'недели хватит на 1 дн 19 ч'])
+  const five = { used: 90, resetsAt: at(3) }
+  expect(text({ ...SNAP, five }, 'week', pace(five, 'five', NOW), null)[1]).toBe('5 часов: хватит на 13 мин')
+  // both at once, and the chat is full too: nothing hides the rest
+  expect(text({ ...SNAP, five, week, percent: 84 }, 'five', pace(five, 'five', NOW), pw)).toEqual(['10% 3:00', 'хватит на 13 мин', 'хватит на 13 мин', 'недели хватит на 1 дн 19 ч', 'сожми чат 16%', 'сожми чат 16%'])
+  // the other one has run out: the work has stopped, whatever this one says
+  expect(text({ ...SNAP, week: { used: 100, resetsAt: at(50) } }, 'five', null, null)).toEqual(['неделя кончилась до сброса 2д'])
+})
+
+test('what went between two readings is spread over the days between them', () => {
+  const noon = new Date(NOW).setHours(12, 0, 0, 0)
+  const key = (n: number) => dateKey(noon + n * 24 * HOUR)
+  const r = new Date(noon + 72 * HOUR).toISOString()
+  const week = (used: number) => ({ used, resetsAt: r })
+  let d = addDay({ last: null, days: {} }, week(20), noon)
+  d = addDay(d, week(20), noon + 6 * HOUR) // nothing spent, but seen later
+  // from 18:00 to 06:00 two days on: 6 + 24 + 6 hours
+  d = addDay(d, week(56), noon + 42 * HOUR)
+  expect(Object.fromEntries(Object.entries(d.days).map(([k, v]) => [k, Math.round(v)]))).toEqual({ [key(0)]: 6, [key(1)]: 24, [key(2)]: 6 })
+  // a new week: only since it began, nothing before
+  const fresh = addDay({ last: { used: 90, resetsAt: new Date(noon).toISOString(), at: noon - 48 * HOUR }, days: {} }, { used: 8, resetsAt: new Date(noon + 168 * HOUR).toISOString() }, noon + 2 * HOUR)
+  expect(fresh.days).toEqual({ [key(0)]: 8 })
+  // a reading kept by an older version has no time: as before, it is today's
+  expect(addDay({ last: week(20), days: {} }, week(25), noon).days).toEqual({ [key(0)]: 5 })
+})
 
 test('pace: the average since the window began, or the last hour when known', () => {
   // two hours in, 40% gone: 20% an hour, exactly enough for the three hours left
@@ -252,9 +312,12 @@ test('the week by days: differences between readings, a new week starts from not
   expect(d.days).toEqual({ [today]: 0 }) // what went before the first reading belongs to no day
   d = addDay(d, { used: 64, resetsAt: at(72) }, NOW)
   d = addDay(d, { used: 71, resetsAt: at(72) }, NOW + DAY)
-  expect(d.days).toEqual({ [today]: 4, [next]: 7 })
-  expect(addDay(d, { used: 3, resetsAt: at(240) }, NOW + DAY).days[next]).toBe(10)
-  expect(Object.keys(addDay(d, { used: 72, resetsAt: at(72) }, NOW + 9 * DAY).days)).toHaveLength(1)
+  expect(Math.round(d.days[today]! + d.days[next]!)).toBe(11) // the 7 of the day between are spread over both
+  expect(addDay(d, { used: 3, resetsAt: at(240) }, NOW + DAY).days[next]).toBe(d.days[next]! + 3)
+  // no more than seven days are kept
+  const later = addDay(d, { used: 2, resetsAt: at(15 * 24) }, NOW + 9 * DAY).days
+  expect(Object.keys(later).length).toBeLessThan(8)
+  expect(today in later).toBe(false)
   expect(dayNorm({ used: 100, resetsAt: at(72) }, 0, NOW)).toBe(0)
   expect(dayNorm({ used: 50, resetsAt: null }, 0, NOW)).toBe(null)
   const svg = daysSvg(d, 16, NOW + DAY, true)
