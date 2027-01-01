@@ -11,9 +11,13 @@ export type ChatSpend = { name: string; at: number; resetsAt: string | null; usd
 export type Days = { last: (Limit & { at?: number }) | null; days: Record<string, number> }
 // the tab the card's lower part shows, and since when
 export type Page = { id: 'chart' | 'days' | 'chats'; at: number }
+// the column opened for its details in place of the tabs
+export type Detail = View | 'chat'
+// what fills this chat, in tokens
+export type Inside = { categories: { id?: string; tokens: number; kind: string }[]; autoCompactThreshold?: number; modelLabel?: string }
 
 declare module 'claude-code' {
   interface PluginState {
-    'footer-ag': { snap: Snap; tick: number; turn: Turn; view: View; minute: number; open: boolean; samples: Sample[]; page: Page; squeezing: boolean; title: string; counted: number | null; chats: ChatSpend[]; days: Days }
+    'footer-ag': { snap: Snap; tick: number; turn: Turn; view: View; minute: number; open: boolean; samples: Sample[]; page: Page; squeezing: boolean; title: string; counted: number | null; chats: ChatSpend[]; days: Days; detail: Detail | null; inside: Inside | null; pay: number | null }
   }
 }

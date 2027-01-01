@@ -1,6 +1,6 @@
 import { atom, read, update } from 'claude-code'
 import type { Register } from 'claude-code'
-import type { ChatSpend, Days, Limit, Page, Sample, Snap, Turn, View } from '../types'
+import type { ChatSpend, Days, Detail, Inside, Limit, Page, Sample, Snap, Turn, View } from '../types'
 import { withPrompt } from './compact-prompt'
 
 const snap = atom({ plugin: 'footer-ag', key: 'snap' } as const, { tokens: 0, window: 0, percent: 0, five: null, week: null } as Snap)
@@ -15,6 +15,11 @@ const open = atom({ plugin: 'footer-ag', key: 'open' } as const, false)
 
 // the tab the card's lower part shows, and since when
 const page = atom({ plugin: 'footer-ag', key: 'page' } as const, { id: 'chart', at: 0 } as Page)
+// the column whose details stand in place of the tabs, and what this chat is filled with
+const detail = atom({ plugin: 'footer-ag', key: 'detail' } as const, null as Detail | null)
+const inside = atom({ plugin: 'footer-ag', key: 'inside' } as const, null as Inside | null)
+// the day of the month the subscription is paid on
+const pay = atom({ plugin: 'footer-ag', key: 'pay' } as const, null as number | null)
 // this chat's name in the app, and the spend already written to the shared ledger
 const title = atom({ plugin: 'footer-ag', key: 'title' } as const, '')
 const counted = atom({ plugin: 'footer-ag', key: 'counted' } as const, null as number | null)
@@ -27,14 +32,37 @@ const squeezing = atom({ plugin: 'footer-ag', key: 'squeezing' } as const, false
 // readings of the 5-hour limit since its window began, from every chat: the chart, and how fast the limit goes now
 const samples = atom({ plugin: 'footer-ag', key: 'samples' } as const, [] as Sample[])
 
-// The card opens at once, on the tab it was left at.
+// The card opens at once, on the tab it was left at, with no details open.
 async function setOpen($: any, to: boolean) {
   if (to) {
     const now = await $.clock.now()
     await update($, page, old => ({ ...old, at: now }))
+    await update($, detail, () => null)
   }
   await update($, open, () => to)
   if (to) await loadChats($)
+}
+
+// A column pressed again closes its details.
+async function setDetail($: any, to: Detail | null) {
+  const next = to === (await read($, detail)) ? null : to
+  if (next === 'chat') await lookInside($)
+  const now = await $.clock.now()
+  await update($, page, old => ({ ...old, at: now }))
+  await update($, detail, () => next)
+}
+// Counted on this computer from the last answer's figures: asks nobody and spends nothing.
+async function lookInside($: any) {
+  try {
+    const b = (await $.session.usage({ breakdown: 'summary' })).context?.breakdown
+    await update($, inside, () => b ? {
+      categories: b.categories.map((c: any) => ({ id: c.id, tokens: c.tokens, kind: c.kind })),
+      ...(b.isAutoCompactEnabled && b.autoCompactThreshold ? { autoCompactThreshold: b.autoCompactThreshold } : {}),
+      ...(b.modelLabel ? { modelLabel: b.modelLabel } : {}),
+    } : null)
+  } catch {
+    // no breakdown here: the details go without it
+  }
 }
 
 // ---- colours and light ----
@@ -206,7 +234,8 @@ export const register: Register = on => {
     const past = await $.store.get('samples')
     const saved = await $.store.get('view')
     if (saved === 'five' || saved === 'week') await update($, view, () => saved)
-    await $.command.register({ name: 'limit', description: 'Лимиты: /limit 5ч или /limit неделя — что показывает полоска (без аргумента — переключить)' })
+    await $.command.register({ name: 'limit', description: 'Лимиты: /limit 5ч или /limit неделя — что показывает полоска (без аргумента — переключить); /limit оплата 6 — день оплаты' })
+    await findPayday($)
     await update($, samples, () => (Array.isArray(past) ? past : []))
     await update($, squeezing, () => false)
     // what a resumed chat spent before is not today's
@@ -233,6 +262,7 @@ export const register: Register = on => {
     await noteSpend($, e.cost?.usd, fresh.five)
     await noteDay($, fresh.week)
     if (await read($, open)) await loadChats($)
+    if ((await read($, open)) && (await read($, detail)) === 'chat') await lookInside($)
     await update($, snap, old => ({ ...fresh, five: fresh.five ?? old.five, week: fresh.week ?? old.week }))
     return next(e)
   })
@@ -301,6 +331,7 @@ export const register: Register = on => {
   on('session.compact', async ($, e, next) => (e.agentId ? next(e) : next({ ...e, instructions: withPrompt(e.instructions) })))
 
   on('command.run', { command: 'limit' }, async ($, e) => {
+    if (/^\s*оплат/i.test(e.args)) return { text: await setPayday($, e.args) }
     const next = pickView(e.args, await read($, view))
     await update($, view, () => next)
     await $.store.set('view', next)
@@ -479,6 +510,124 @@ export function daysSvg(d: Days, norm: number | null, now: number, intro: boolea
     (norm ? `<path d="M0 ${y(norm).toFixed(1)}H248" stroke="#808080" stroke-opacity=".8" stroke-dasharray="3 4"/>` : '') + `</svg>`
 }
 
+// ---- the day to pay ----
+
+const MONTHS = ['января', 'февраля', 'марта', 'апреля', 'мая', 'июня', 'июля', 'августа', 'сентября', 'октября', 'ноября', 'декабря']
+function plural(n: number, one: string, few: string, many: string): string {
+  const a = n % 10, b = n % 100
+  return `${n} ${a === 1 && b !== 11 ? one : a >= 2 && a <= 4 && (b < 12 || b > 14) ? few : many}`
+}
+// The next payment of a monthly plan: the same day of each month, or the month's last where it has no such day.
+export function nextPay(day: number, now: number): { date: string; days: number } {
+  const t = new Date(now)
+  const today = new Date(t.getFullYear(), t.getMonth(), t.getDate())
+  const inMonth = (n: number) => {
+    const last = new Date(t.getFullYear(), t.getMonth() + n + 1, 0).getDate()
+    return new Date(t.getFullYear(), t.getMonth() + n, Math.min(day, last))
+  }
+  const at = inMonth(0) >= today ? inMonth(0) : inMonth(1)
+  return { date: `${at.getDate()} ${MONTHS[at.getMonth()]}`, days: Math.round((at.getTime() - today.getTime()) / (24 * HOUR)) }
+}
+const inDays = (n: number) => (n === 0 ? 'сегодня' : n === 1 ? 'завтра' : `через ${plural(n, 'день', 'дня', 'дней')}`)
+export function payText(day: number, now: number): string {
+  const { date, days } = nextPay(day, now)
+  return `${date}, ${inDays(days)}`
+}
+// The day of the month the subscription began on, from the account's own file. Nothing else in it is looked at.
+export function payday(file: string): number | null {
+  const at = new Date(file.match(/"subscriptionCreatedAt"\s*:\s*"([^"]+)"/)?.[1] ?? NaN)
+  return isNaN(at.getTime()) ? null : at.getDate()
+}
+// The day the person gave comes first (0: do not show), then the account's.
+async function findPayday($: any) {
+  const own = await $.store.get('payday')
+  let day = typeof own === 'number' ? own || null : null
+  if (typeof own !== 'number') {
+    try {
+      const home = (await $.env.get('CLAUDE_CONFIG_DIR')) ?? (await $.env.get('USERPROFILE')) ?? (await $.env.get('HOME'))
+      if (home) day = payday(await $.fs.read(`${home}/.claude.json`))
+    } catch {
+      // no such file here: the day stays unknown until it is given
+    }
+  }
+  await update($, pay, () => day)
+}
+async function setPayday($: any, args: string): Promise<string> {
+  const word = args.trim().split(/\s+/)[1] ?? ''
+  const day = Number(word)
+  if (/^(нет|убери|скрой)/i.test(word)) {
+    await $.store.set('payday', 0)
+    await update($, pay, () => null)
+    return 'День оплаты больше не показываю. Вернуть: /limit оплата 6'
+  }
+  if (word && !(Number.isInteger(day) && day >= 1 && day <= 31)) return 'Напишите число месяца от 1 до 31, например: /limit оплата 6'
+  if (word) {
+    await $.store.set('payday', day)
+    await update($, pay, () => day)
+  }
+  const now = word ? day : await read($, pay)
+  return now ? `Оплата Claude: ${payText(now, await $.clock.now())}.` : 'День оплаты неизвестен. Задать: /limit оплата 6'
+}
+
+// ---- a column's details ----
+
+export type Known = { s: Snap; now: number; five: Pace | null; week: Pace | null; shared: ReturnType<typeof shares>; days: Days; pay: number | null; inside: Inside | null }
+// Pairs of a name and its figure; what is not known yet is left out.
+export function facts(kind: Detail, k: Known): [string, string][] {
+  const { s, now } = k
+  if (kind === 'chat') {
+    const sum = (...ids: string[]) => (k.inside?.categories ?? []).filter(c => c.kind === 'used' && ids.includes(c.id ?? '')).reduce((n, c) => n + c.tokens, 0)
+    const limit = k.inside?.autoCompactThreshold
+    const out: [string, string][] = [['Занято', `${ruNum(s.tokens)} из ${ruNum(s.window)}`]]
+    if (limit) out.push(['Сожмётся сам', s.tokens < limit ? `на ${ruNum(limit)}, ещё ${ruNum(limit - s.tokens)}` : 'после этого ответа'])
+    const parts: [string, number][] = [
+      ['Переписка', sum('messages')],
+      ['Инструменты и навыки', sum('system_tools', 'mcp_tools', 'mcp_instructions', 'custom_agents', 'skills')],
+      ['Правила и память', sum('system_prompt', 'memory_files')],
+    ]
+    for (const [name, n] of parts) if (n > 0) out.push([name, ruNum(n)])
+    const own = k.shared.find(c => c.isOwn)
+    if (own) out.push(['Взял за 5 часов', `${Math.max(1, own.percent)}% расхода`])
+    if (k.inside?.modelLabel) out.push(['Модель', k.inside.modelLabel])
+    return out
+  }
+  const weekly = kind === 'week'
+  const lim = weekly ? s.week : s.five
+  const pc = weekly ? k.week : k.five
+  const out: [string, string][] = []
+  if (!lim) out.push(['Лимит', 'появится после первого ответа'])
+  else {
+    const end = Date.parse(lim.resetsAt ?? '')
+    out.push(['Потрачено', `${Math.round(lim.used)}%`])
+    if (isNaN(end)) out.push(['Сброс', 'лимит полный'])
+    else {
+      if (!weekly) out.push(['Началось', `в ${resetText(new Date(end - SPAN.five).toISOString(), false)}`])
+      out.push(['Сброс', `${weekly ? '' : 'в '}${resetText(lim.resetsAt, weekly)}, через ${longLeft(lim.resetsAt, now)}`])
+    }
+    if (pc && lim.used < 100) {
+      const unit = weekly ? 24 : 1, per = weekly ? 'в день' : 'в час'
+      const rate = Math.round(pc.rate * unit), allowed = Math.floor(pc.allowed * unit)
+      out.push(['Скорость', `${rate < 1 ? 'меньше 1' : rate}% ${per}`])
+      if (allowed < 100) out.push(['Чтобы хватило', `до ${allowed}% ${per}`])
+      const rest = Math.round(100 * left(lim.used + (pc.rate * (end - now)) / HOUR))
+      out.push(['Прогноз', pc.ok ? `к сбросу останется ${rest}%` : `хватит на ${spell(pc.lastsMs)}`])
+    }
+  }
+  if (!weekly) {
+    const top = k.shared[0], own = k.shared.find(c => c.isOwn)
+    if (top && !top.isOwn) out.push(['Больше всех', `${top.percent}%, ${top.name}`])
+    if (own) out.push(['Этот чат', `${Math.max(1, own.percent)}% расхода`])
+    return out
+  }
+  const today = Math.round(k.days.days[dateKey(now)] ?? 0)
+  const norm = lim && dayNorm(lim, today, now)
+  out.push(['Сегодня ушло', `${today}%${norm === null ? '' : `, норма ${norm}%`}`])
+  const [day, most] = Object.entries(k.days.days).reduce((a, b) => (b[1] > a[1] ? b : a), ['', 0])
+  if (most >= 1) out.push(['Самый дорогой день', `${DAYS[new Date(`${day}T12:00:00`).getDay()]}, ${Math.round(most)}%`])
+  if (k.pay) out.push(['Оплата Claude', payText(k.pay, now)])
+  return out
+}
+
 // ---- the chart of the 5-hour window ----
 
 export type Point = { x: number; y: number } // both 0 to 1: the window's time, the limit's rest
@@ -630,6 +779,9 @@ async function drawCard($: any, e: any) {
   const cur = await read($, page)
   const everyone = await read($, chats)
   const calendar = await read($, days)
+  const opened = await read($, detail)
+  const filling = await read($, inside)
+  const payDay = await read($, pay)
   await read($, minute)
   const { Box, Text, Button, Svg: Picture } = $.ui.resolve(e) as any
   const Svg = e.surface === 'terminal' ? undefined : Picture // the terminal draws no pictures
@@ -651,14 +803,20 @@ async function drawCard($: any, e: any) {
     )
   const note = (key: string, text: string, color?: string) =>
     <Text key={key} size="footnote" wrap="truncate" color={color} dimColor={!color}>{text}</Text>
-  const block = (key: string, order: number, name: string, rest: number | null, line: any) => {
-    const lit = head.focus === key
+  // A press anywhere on a column opens its details. Only these two surfaces draw a button around a whole column;
+  // elsewhere the column's name is the button.
+  const pressable = e.surface === 'desktop' || e.surface === 'terminal'
+  const block = (key: Detail, order: number, name: string, rest: number | null, line: any) => {
+    const lit = (opened ?? head.focus) === key
+    const label = `${name}: ${opened === key ? 'скрыть подробности' : 'подробнее'}`
+    const press = () => setDetail($, key)
     const colour = hex(HUES[rest === null ? 'success' : levelColor(rest / 100)][0])
-    return (
-      <Box key={key} flexDirection="column" width="33%" flexShrink={1} gap={Svg ? 0.2 : 0} paddingX={1} paddingY={Svg ? 0.4 : 0}
+    const title = <Text key="name" weight={lit ? 'semibold' : undefined} dimColor={!lit} wrap="truncate">{narrow ? name : `${name} ${opened === key ? '▾' : '›'}`}</Text>
+    const column = (
+      <Box key="column" flexDirection="column" gap={Svg ? 0.2 : 0} paddingX={1} paddingY={Svg ? 0.4 : 0}
         borderStyle="round" borderColor={Svg ? colour + (lit ? '99' : '00') : lit ? colour : 'promptBorder'} backgroundColor={Svg ? colour + (lit ? '1f' : '00') : undefined}>
         <Box key="value" flexDirection="row" justifyContent="space-between" alignItems="center" gap={1}>
-          <Text key="name" weight={lit ? 'semibold' : undefined} dimColor={!lit} wrap="truncate">{name}</Text>
+          {pressable ? title : <Button key={`footer-ag-col-${key}`} plain label={name} onPress={press} />}
           <Box key="left" flexDirection="row" alignItems="center" flexShrink={0} gap={0.8}>
             {rest !== null && !narrow ? <Text key="w" size="footnote" dimColor>{key === 'chat' ? 'свободно' : 'осталось'}</Text> : null}
             {rest === null ? <Text key="n">—</Text> : words('n', `${rest}%`, levelColor(rest / 100), 20, String(rest).length * 12 + 19, order * 0.12)}
@@ -666,6 +824,11 @@ async function drawCard($: any, e: any) {
         </Box>
         {bar(rest ?? 0, order * 0.12)}
         {line}
+      </Box>
+    )
+    return (
+      <Box key={key} flexDirection="column" width="33%" minWidth={0} flexShrink={1}>
+        {pressable ? <Button key={`footer-ag-col-${key}`} plain label={label} onPress={press}>{column}</Button> : column}
       </Box>
     )
   }
@@ -691,6 +854,29 @@ async function drawCard($: any, e: any) {
   )
   const TABS: Record<PageId, string> = { chart: 'График', days: 'Дни', chats: 'Чаты' }
   const aside = id === 'chats' ? 'доля расхода за 5 часов' : id === 'days' ? 'расход недели по дням' : s.five ? forecast(s.five, five, now) : ''
+  const NAMES: Record<Detail, string> = { five: 'Лимит на 5 часов', week: 'Неделя', chat: 'Этот чат' }
+  const details = (kind: Detail) => {
+    const all = facts(kind, { s, now, five, week, shared, days: calendar, pay: payDay, inside: filling })
+    const sides = narrow ? 1 : columns < 120 ? 2 : 3
+    const rows = Math.ceil(all.length / sides)
+    const side = (key: string, list: [string, string][]) => (
+      <Box key={key} flexDirection="column" width={`${Math.floor(100 / sides)}%`} minWidth={0} flexShrink={1} gap={Svg ? 0.2 : 0}>
+        {list.map(([name, value]) => (
+          <Box key={name} flexDirection="row" justifyContent="space-between" gap={2}>
+            <Box key="n" flexShrink={0}>{note('n', name)}</Box>
+            <Text key="v" size="footnote" weight="semibold" wrap="truncate" tabular>{value}</Text>
+          </Box>
+        ))}
+      </Box>
+    )
+    return (
+      <Box key="details" flexDirection="row" gap={4}>
+        {Array.from({ length: sides }, (_, i) => side(String(i), all.slice(i * rows, (i + 1) * rows)))}
+      </Box>
+    )
+  }
+  const due = payDay ? nextPay(payDay, now) : null
+  const soon = due !== null && due.days <= 3
   const body = () => {
     if (id === 'chart' && plot && s.five) {
       return (
@@ -732,7 +918,8 @@ async function drawCard($: any, e: any) {
     <Box key="footer-ag-card" flexDirection="column" gap={Svg ? 0.6 : 0} width="100%">
       <Box key="head" flexDirection="row" justifyContent="space-between" alignItems="center" gap={2} paddingX={1}>
         <Box key="t" flexShrink={1}>{words('t', head.text, head.tone, 17, Math.ceil(head.text.length * 9.6) + 12, 0)}</Box>
-        <Box key="buttons" flexDirection="row" flexShrink={0} gap={1}>
+        <Box key="buttons" flexDirection="row" alignItems="center" flexShrink={0} gap={1}>
+          {due && !narrow ? <Text key="pay" size="footnote" dimColor={!soon} color={soon ? hex(HUES.warning[0]) : undefined}>{`оплата ${soon ? inDays(due.days) : due.date}`}</Text> : null}
           {isLong(s) || busy ? <Button key="footer-ag-squeeze" label={busy ? 'Сжимаю…' : 'Сжать чат'} variant={s.percent >= 80 ? 'primary' : undefined} onPress={() => squeeze($)} /> : null}
           <Button key="footer-ag-close" label="Скрыть" onPress={() => setOpen($, false)} />
         </Box>
@@ -745,11 +932,11 @@ async function drawCard($: any, e: any) {
       <Box key="more" flexDirection="column" gap={Svg ? 0.3 : 0} paddingX={1}>
         <Box key="tabs" flexDirection="row" justifyContent="space-between" alignItems="center" gap={2}>
           <Box key="names" flexDirection="row" flexShrink={0} gap={2}>
-            {tabs.map(to => tab(to, TABS[to]))}
+            {opened ? <Button key="footer-ag-back" plain label="Назад к графику" onPress={() => setDetail($, null)}><Text key="t" size="footnote" weight="semibold" color={hex(HUES[head.tone][1])}>‹ Назад</Text></Button> : tabs.map(to => tab(to, TABS[to]))}
           </Box>
-          {aside && !narrow ? note('f', aside, id === 'chart' && five?.alarm ? 'error' : undefined) : null}
+          {opened ? note('f', `${NAMES[opened]}, подробно`) : aside && !narrow ? note('f', aside, id === 'chart' && five?.alarm ? 'error' : undefined) : null}
         </Box>
-        <Box key="page" flexDirection="column" height={Svg ? 2.6 : undefined} overflow="hidden">{body()}</Box>
+        <Box key="page" flexDirection="column" height={Svg && !opened ? 2.6 : undefined} overflow="hidden">{opened ? details(opened) : body()}</Box>
       </Box>
     </Box>
   )
