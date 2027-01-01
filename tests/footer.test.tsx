@@ -1,5 +1,5 @@
 import { test, expect, mock } from 'claude-code/testing'
-import { addDay, addSample, addSpend, barSvg, BEAT, chart, chartSvg, dateKey, dayNorm, daysSvg, forecast, glow, headline, live, nameOf, pace, paceText, paint, ruNum, scenes, shares, spentScene, squeezed, SWEEP, wordsSvg } from '../hooks/register'
+import { addDay, addSample, addSpend, barSvg, BEAT, chart, chartSvg, dateKey, dayNorm, daysSvg, facts, forecast, glow, headline, live, nameOf, pace, paceText, paint, payday, payText, ruNum, scenes, shares, spentScene, squeezed, SWEEP, wordsSvg } from '../hooks/register'
 
 const NOW = Date.parse('2026-11-08T00:00:00Z')
 const SNAP = {
@@ -346,4 +346,143 @@ test('the tabs change by a press alone, and the card opens on the one it was lef
   expect(await shown()).toContain('Сегодня ушло')
   await footer.unmount()
   await band.unmount()
+})
+
+test('a column opens its details, «Назад» and a second press bring the tabs back', async ($, on) => {
+  seed(on)
+  on('session.usage', () => ({ value: { startedAt: NOW, context: { tokens: 184000, window: 1000000, percent: 18, breakdown: BREAKDOWN }, rateLimits: [] } }))
+  for (const surface of ['desktop', 'terminal'] as const) {
+    const footer = await $.ui.mount({ ...FOOTER, surface })
+    const band = await $.ui.mount({ ...BAND, surface } as any)
+    const shown = async () => JSON.stringify(await band.find({ key: 'more' } as any))
+    await footer.press({ key: 'footer-ag-info' } as any)
+    expect(await shown()).toContain('Чаты')
+    await band.press({ key: 'footer-ag-col-week' } as any)
+    expect(await shown()).toContain('Сегодня ушло')
+    expect(await shown()).toContain('Назад')
+    expect(await shown()).not.toContain('"Чаты"')
+    // straight from one to another
+    await band.press({ key: 'footer-ag-col-five' } as any)
+    expect(await shown()).toContain('Началось')
+    await band.press({ key: 'footer-ag-col-chat' } as any)
+    expect(await shown()).toContain('Сожмётся сам')
+    await band.press({ key: 'footer-ag-back' } as any)
+    expect(await shown()).toContain('Чаты')
+    await band.press({ key: 'footer-ag-col-five' } as any)
+    await band.press({ key: 'footer-ag-col-five' } as any)
+    expect(await shown()).toContain('Чаты')
+    // closed in the details, opened again: the tabs first
+    await band.press({ key: 'footer-ag-col-week' } as any)
+    await band.press({ key: 'footer-ag-close' } as any)
+    await footer.press({ key: 'footer-ag-info' } as any)
+    expect(await shown()).toContain('Чаты')
+    await footer.press({ key: 'footer-ag-info' } as any)
+    await footer.unmount()
+    await band.unmount()
+  }
+})
+
+test('where a button cannot hold a column, the column stays and its name is the button', async ($, on) => {
+  seed(on)
+  const footer = await $.ui.mount({ ...FOOTER, surface: 'desktop' })
+  const band = await $.ui.mount({ ...BAND, surface: 'mobile' } as any)
+  await footer.press({ key: 'footer-ag-info' } as any)
+  expect(JSON.stringify(await band.find({ key: 'five' } as any))).toContain('сброс через')
+  await band.press({ key: 'footer-ag-col-five' } as any)
+  expect(JSON.stringify(await band.find({ key: 'more' } as any))).toContain('Началось')
+  await footer.unmount()
+  await band.unmount()
+})
+
+const BREAKDOWN: any = {
+  autoCompactThreshold: 367000, isAutoCompactEnabled: true, modelLabel: 'Opus 5.6', model: 'x',
+  categories: [['system_prompt', 4000], ['memory_files', 6000], ['system_tools', 12000], ['mcp_tools', 5000], ['skills', 8000], ['messages', 149000], ['free_space', 816000], ['mcp_tools_deferred', 90000]]
+    .map(([id, tokens]) => ({ id, name: String(id), tokens, color: 'x', isDeferred: id === 'mcp_tools_deferred', kind: id === 'free_space' ? 'free' : id === 'mcp_tools_deferred' ? 'deferred' : 'used' })),
+}
+
+test('the details of each column', () => {
+  const five = { used: 40, resetsAt: at(3) }, week = { used: 69, resetsAt: at(72) }
+  const now = { s: { ...SNAP, five, week }, now: NOW, five: pace(five, 'five', NOW), week: pace(week, 'week', NOW),
+    shared: [{ name: 'Сайт', percent: 75, isOwn: false }, { name: 'Рутина', percent: 25, isOwn: true }],
+    days: { last: null, days: { [dateKey(NOW)]: 3, [dateKey(NOW - 24 * HOUR)]: 23 } }, pay: 12, inside: null }
+  const f = Object.fromEntries(facts('five', now))
+  expect(f['Потрачено']).toBe('40%')
+  expect(f['Сброс']).toContain('через 3 ч 0 мин')
+  expect(f['Скорость']).toBe('20% в час')
+  expect(f['Чтобы хватило']).toBe('до 20% в час')
+  expect(f['Прогноз']).toContain('к сбросу останется 0%')
+  expect(f['Больше всех']).toBe('75%, Сайт')
+  expect(f['Этот чат']).toBe('25% расхода')
+  const w = Object.fromEntries(facts('week', now))
+  expect(w['Скорость']).toBe('17% в день')
+  expect(w['Прогноз']).toBe('хватит на 1 дн 19 ч')
+  expect(w['Сегодня ушло']).toMatch(/^3%, норма \d+%$/)
+  expect(w['Самый дорогой день']).toContain('23%')
+  expect(w['Оплата Claude']).toBe(payText(12, NOW))
+  expect('Оплата Claude' in Object.fromEntries(facts('week', { ...now, pay: null }))).toBe(false)
+  const c = Object.fromEntries(facts('chat', { ...now, inside: BREAKDOWN }))
+  expect(c['Занято']).toBe('184 тыс. из 1 млн')
+  expect(c['Сожмётся сам']).toBe('на 367 тыс., ещё 183 тыс.')
+  expect(c['Переписка']).toBe('149 тыс.')
+  expect(c['Инструменты и навыки']).toBe('25 тыс.')
+  expect(c['Правила и память']).toBe('10 тыс.')
+  expect(c['Модель']).toBe('Opus 5.6')
+  // no figures yet: no empty or broken words
+  const none = { ...now, s: { ...SNAP, five: { used: 0, resetsAt: null }, week: null }, five: null, week: null, shared: [], inside: null }
+  for (const k of ['five', 'week', 'chat'] as const) for (const [, v] of facts(k, none as any)) expect(v).not.toMatch(/NaN|undefined|null|^$/)
+})
+
+test('the day to pay: the same day of each month, the last one in a short month', () => {
+  const on = (y: number, m: number, d: number) => new Date(y, m - 1, d, 15).getTime()
+  expect(payText(6, on(2027, 1, 2))).toBe('6 января, через 4 дня')
+  expect(payText(6, on(2027, 1, 5))).toBe('6 января, завтра')
+  expect(payText(6, on(2027, 1, 6))).toBe('6 января, сегодня')
+  expect(payText(6, on(2027, 1, 7))).toBe('6 февраля, через 30 дней')
+  expect(payText(31, on(2027, 2, 7))).toBe('28 февраля, через 21 день')
+  expect(payText(31, on(2026, 12, 31))).toBe('31 декабря, сегодня')
+  expect(payday('{"oauthAccount":{"subscriptionCreatedAt":"2026-11-06T12:00:00.1Z"}}')).toBe(6)
+  expect(payday('{"oauthAccount":{}}')).toBe(null)
+  expect(payday('не json')).toBe(null)
+})
+
+test('/limit оплата sets the day, hides it, and refuses nonsense', async ($, on) => {
+  mock.clock(on, { now: NOW })
+  const store = new Map<string, unknown>()
+  on('store.get', (_: any, e: any) => ({ value: store.get(e.key) }))
+  on('store.set', (_: any, e: any) => { store.set(e.key, e.value); return { value: undefined } })
+  const say = async (args: string) => ((await $.command.run({ command: 'limit', args } as any)) as any).text
+  expect(await say('оплата 12')).toContain('Оплата Claude: 12')
+  expect(store.get('payday')).toBe(12)
+  expect(await say('оплата 45')).toContain('от 1 до 31')
+  expect(store.get('payday')).toBe(12)
+  expect(await say('оплата нет')).toContain('не показываю')
+  expect(store.get('payday')).toBe(0)
+  expect(await say('неделя')).toContain('недельный')
+})
+
+test('the day to pay is read from the account at the start, unless the person gave one', async ($, on) => {
+  const clock = mock.clock(on, { now: new Date(2027, 0, 2, 15).getTime() })
+  const store = new Map<string, unknown>()
+  let asked = ''
+  on('store.get', (_: any, e: any) => ({ value: store.get(e.key) }))
+  on('store.set', (_: any, e: any) => { store.set(e.key, e.value); return { value: undefined } })
+  on('env.get', (_: any, e: any) => ({ value: e.name === 'USERPROFILE' ? 'C:/Users/x' : undefined }))
+  on('fs.read', (_: any, e: any) => { asked = e.path; return { value: '{"oauthAccount":{"subscriptionCreatedAt":"2026-11-06T12:00:00Z"}}' } })
+  on('session.start', (_: any, e: any) => ({ cwd: e.cwd }))
+  on('session.usage', () => ({ value: { startedAt: 0, context: { window: 1000000 }, rateLimits: [] } }))
+  on('command.register', () => ({ value: undefined }))
+  on('ui.status', () => ({ value: undefined }))
+  on('ui.close', () => ({ value: undefined }))
+  const start = () => $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true } as any)
+  const text = async () => ((await $.command.run({ command: 'limit', args: 'оплата' } as any)) as any).text
+  await start()
+  expect(asked.replace(/\\/g, '/')).toContain('C:/Users/x/.claude.json')
+  expect(await text()).toBe('Оплата Claude: 6 января, через 4 дня.')
+  store.set('payday', 20)
+  await start()
+  expect(await text()).toContain('20 января')
+  store.set('payday', 0)
+  await start()
+  expect(await text()).toContain('неизвестен')
+  await clock.advance(1)
 })
